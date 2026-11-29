@@ -81,22 +81,49 @@ rec {
       '';
     };
 
-  # Equivalent of the NixOS restic unit: init, backup, prune
+  # Equivalent of the NixOS restic unit: init, backup, prune.
+  # Exits early (without touching the repository) when no file under `paths` is newer than
+  # the last successful run, recorded in `stampFile`. Jobs using `dynamicFilesFrom` always run.
   mkRunner =
-    pkgs: wrapper: name: backup:
+    pkgs: wrapper: name: backup: stampFile:
     let
       restic = lib.getExe wrapper;
+      # approximate restic exclude patterns: patterns containing a `/` match the full path
+      excludeExpr = lib.concatMapStringsSep " -o " (
+        e: if lib.hasInfix "/" e then "-path ${lib.escapeShellArg e}" else "-name ${lib.escapeShellArg e}"
+      ) backup.exclude;
+      findPaths = lib.concatMapStringsSep " " (p: ''"$(realpath ${lib.escapeShellArg p})"'') backup.paths;
     in
     pkgs.writeShellApplication {
       name = "restic-backups-${name}";
-      runtimeInputs = [ pkgs.coreutils ];
+      runtimeInputs = [
+        pkgs.coreutils
+        pkgs.findutils
+      ];
       text = ''
         ${lib.optionalString (backup.root != null) "cd ${lib.escapeShellArg backup.root}"}
 
+        stamp=${lib.escapeShellArg stampFile}
+        mkdir -p "$(dirname "$stamp")"
+        # taken before scanning, so changes made during the backup trigger the next run
+        next=$(mktemp "$stamp.XXXXXX")
+        files=$(mktemp)
+        trap 'rm -f "$files" "$next"' EXIT
+
+        ${lib.optionalString (backup.dynamicFilesFrom == null) ''
+          if [[ -e $stamp ]]; then
+            changed=$(find ${findPaths} ${
+              lib.optionalString (excludeExpr != "") "\\( ${excludeExpr} \\) -prune -o"
+            } -newer "$stamp" -print -quit)
+            if [[ -z $changed ]]; then
+              echo "no changes since $(date -r "$stamp"), skipping"
+              exit 0
+            fi
+          fi
+        ''}
+
         ${restic} cat config >/dev/null 2>&1 || ${restic} init
 
-        files=$(mktemp)
-        trap 'rm -f "$files"' EXIT
         ${lib.concatMapStrings (p: ''
           printf '%s\n' ${lib.escapeShellArg p} >>"$files"
         '') backup.paths}
