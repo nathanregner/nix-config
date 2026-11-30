@@ -4,4 +4,6 @@ let
 in
 pkg.overrideAttrs (oldAttrs: {
   patches = (oldAttrs.patches or [ ]) ++ (readPatches ./patches);
+  # native-image links with -lz, which the darwin SDK in the sandbox doesn't provide
+  buildInputs = (oldAttrs.buildInputs or [ ]) ++ [ _prev.zlib ];
 })
