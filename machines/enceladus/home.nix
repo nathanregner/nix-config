@@ -20,7 +20,6 @@
     jobs.factorio = rec {
       root = "${config.home.homeDirectory}/Library/Application Support/factorio";
       exclude = [
-        "${root}/mods" # large, re-downloadable
         "${root}/temp"
         "*.log"
         "crop-cache.dat"
