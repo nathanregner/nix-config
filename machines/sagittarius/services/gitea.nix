@@ -8,7 +8,6 @@
     };
     settings = {
       server = {
-        DOMAIN = "git.nregner.net";
         LFS_ALLOW_PURE_SSH = true;
         ROOT_URL = "https://git.nregner.net/";
         SSH_DOMAIN = "sagittarius";
