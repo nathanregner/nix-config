@@ -97,7 +97,7 @@ fn handle_inner(
         .with_context(|| format!("failed to parse input: {json}"))?;
 
     let status = match &event {
-        HookInput::UserPromptSubmit(..)
+            HookInput::UserPromptSubmit(..)
         | HookInput::PreToolUse(..)
         | HookInput::PostToolUseFailure(..) => AgentStatus::Working,
         HookInput::PermissionRequest(..) => AgentStatus::Waiting,
