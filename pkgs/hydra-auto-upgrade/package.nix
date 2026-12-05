@@ -1,11 +1,13 @@
 # https://github.com/NixOS/nixpkgs/blob/master/doc/languages-frameworks/rust.section.md
 {
   lib,
+  aws-lc,
   cargo-update-script,
   dix,
   installShellFiles,
   makeWrapper,
   mkRustShell,
+  pkg-config,
   rustPlatform,
 }:
 let
@@ -22,6 +24,11 @@ let
     nativeBuildInputs = [
       installShellFiles
       makeWrapper
+      pkg-config
+    ];
+
+    buildInputs = [
+      aws-lc
     ];
 
     cargoBuildFlags = [

@@ -55,7 +55,8 @@ in
         dnsProvider = "route53";
         # propagation check always times out... issue with IPv6 configuration?
         # https://github.com/go-acme/lego/issues/355
-        dnsPropagationCheck = false;
+        dnsAuthoritativePropagationCheck = false;
+        dnsRecursivePropagationCheck = false;
         environmentFile = config.sops.secrets.acme.path;
       };
     };
