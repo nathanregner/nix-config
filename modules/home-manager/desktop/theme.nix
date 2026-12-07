@@ -5,6 +5,9 @@
   ];
 
   catppuccin = {
+    # per-port modules are gated on the global toggle; ports are opted into individually
+    enable = true;
+    autoEnable = false;
     flavor = "mocha";
     accent = "blue";
   };
