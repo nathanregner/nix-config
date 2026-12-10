@@ -7,16 +7,18 @@
 
 buildGoModule (finalAttrs: {
   pname = "mcp-toolbox";
-  version = "1.3.0";
+  version = "1.19.0";
 
   src = fetchFromGitHub {
     owner = "googleapis";
     repo = "mcp-toolbox";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-bGtRRMFKFi2SQIHCAHcbV1ljRupBfrnNodrekTQ44tE=";
+    hash = "sha256-gZwWoqNv6dSKIiyzI1zFa3B+S/DZY7YjfguR8ifx6HM=";
   };
 
-  vendorHash = "sha256-tk46JLmXiVzkD0yovQm8juXpEui0HT9O6mADIBQQE7U=";
+  patches = [ ./0001-feat-source-mysql-add-readOnly-option.patch ];
+
+  vendorHash = "sha256-yQqAmv3ANJVa4eSO4ydhNG6E99il7lALuKQGKFtMnI4=";
 
   subPackages = [ "." ];
 
@@ -29,7 +31,9 @@ buildGoModule (finalAttrs: {
   # Tests require network access and database connections
   doCheck = false;
 
-  passthru.updateScript = nix-update-script { };
+  passthru.updateScript = nix-update-script {
+    extraArgs = [ "--version=branch" ];
+  };
 
   meta = {
     changelog = "https://github.com/googleapis/mcp-toolbox/releases/tag/v${finalAttrs.version}";
