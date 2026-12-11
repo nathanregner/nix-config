@@ -103,6 +103,8 @@ return {
     })
   end,
   opts = {
+    -- default lines of context around each hunk
+    context = 3,
     keymaps = {
       -- bound per diff buffer in the FileType autocmd so they can be made repeatable
       next_hunk = false,
