@@ -57,7 +57,7 @@ return {
         local buf = vim.api.nvim_get_current_buf()
         local before = vim.api.nvim_win_get_cursor(0)
         local count = vim.v.count > 0 and vim.v.count or ""
-        vim.cmd.normal({ count .. key, bang = true })
+        vim.cmd.normal({ count .. vim.keycode(key), bang = true })
         if vim.deep_equal(before, vim.api.nvim_win_get_cursor(0)) then
           local ok, view = pcall(function() return require("differ.view").for_buf(buf) end)
           if ok and view and view:step_file(direction) then
