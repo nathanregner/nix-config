@@ -127,6 +127,7 @@
   <action id="RerunFailedTests">
     <keyboard-shortcut first-keystroke="shift ctrl meta r" />
   </action>
+  <action id="RunAnything" />
   <action id="SelectIn">
     <keyboard-shortcut first-keystroke="alt f1" />
     <keyboard-shortcut first-keystroke="shift meta 1" />

@@ -13,6 +13,7 @@ in
     "PermissionRequest"
     "PostToolUse"
     "PostToolUseFailure"
+    "SessionStart"
     "Stop"
     "UserPromptSubmit"
   ] (_: [ { command = "amux hook"; } ]);

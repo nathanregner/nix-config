@@ -15,6 +15,7 @@ type ExtraFields = HashMap<String, serde_json::Value>;
 #[derive(Deserialize, Debug)]
 #[serde(tag = "hook_event_name")]
 enum HookInput {
+    SessionStart(#[expect(dead_code)] ExtraFields),
     UserPromptSubmit(#[expect(dead_code)] ExtraFields),
     PreToolUse(#[expect(dead_code)] ExtraFields),
     PostToolUse {
@@ -120,7 +121,7 @@ fn handle_inner(
                 return Ok(());
             }
         },
-        HookInput::Stop(..) => AgentStatus::Idle,
+        HookInput::SessionStart(..) | HookInput::Stop(..) => AgentStatus::Idle,
     };
 
     let mut status_file = StatusFile::load_for_write(base_dirs)?;
@@ -208,6 +209,10 @@ mod tests {
         Some(AgentStatus::Waiting)
     )]
     #[case(r#"{ "hook_event_name": "Stop" }"#, Some(AgentStatus::Idle))]
+    #[case(
+        r#"{ "hook_event_name": "SessionStart", "source": "startup" }"#,
+        Some(AgentStatus::Idle)
+    )]
     fn hook_sets_status(#[case] json: &str, #[case] expected: Option<AgentStatus>) {
         let (_dir, base_dirs) = TestDirs::temp();
 
