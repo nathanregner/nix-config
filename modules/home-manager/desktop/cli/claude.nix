@@ -82,6 +82,7 @@ in
             "Read(**/secrets/**)"
           ];
         };
+        plansDirectory = "./docs/plans";
         tui = "default";
       };
     };
