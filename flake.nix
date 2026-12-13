@@ -356,11 +356,11 @@
               "x86_64-linux"
             ] outputs.devShells;
 
-            packages = mkAggregates "packages" [
-              "aarch64-darwin"
-              "aarch64-linux"
-              "x86_64-linux"
-            ] outputs.legacyPackages;
+            # packages = mkAggregates "packages" [
+            #   "aarch64-darwin"
+            #   "aarch64-linux"
+            #   "x86_64-linux"
+            # ] outputs.legacyPackages;
           };
 
         templates = builtins.mapAttrs (name: _: {
