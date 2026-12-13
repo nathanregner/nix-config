@@ -1,0 +1,923 @@
+From 3b3badda91602ee59af52efc0e41740281133d1f Mon Sep 17 00:00:00 2001
+From: Nathan Regner <nathan.regner@clickbank.com>
+Date: Thu, 10 Dec 2026 10:09:19 -0700
+Subject: [PATCH] feat(source/mysql): add readOnly option
+
+Force transaction_read_only=1 on the session and run every query in a
+READ ONLY transaction. Reject multiStatements and read-only overrides in
+queryParams when readOnly is set. Adds MYSQL_READONLY to the prebuilt
+config and documents the limits (stored procedures that open their own
+write transaction, temp tables).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../configuration/security/read-only.md       |   2 +
+ .../mysql/prebuilt-configs/mysql.md           |   1 +
+ docs/en/integrations/mysql/source.md          |  31 ++
+ internal/prebuiltconfigs/tools/mysql.yaml     |   1 +
+ internal/sources/mysql/mysql.go               |  76 ++-
+ internal/sources/mysql/mysql_test.go          |  20 +
+ internal/sources/mysql/params_test.go         | 114 ++++
+ tests/mysql/mysql_readonly_test.go            | 519 ++++++++++++++++++
+ 8 files changed, 753 insertions(+), 11 deletions(-)
+ create mode 100644 internal/sources/mysql/params_test.go
+ create mode 100644 tests/mysql/mysql_readonly_test.go
+
+diff --git a/docs/en/documentation/configuration/security/read-only.md b/docs/en/documentation/configuration/security/read-only.md
+index 73550fe3..a8dfe884 100644
+--- a/docs/en/documentation/configuration/security/read-only.md
++++ b/docs/en/documentation/configuration/security/read-only.md
+@@ -154,6 +154,7 @@ When running prebuilt Toolbox servers, activate read-only mode using environment
+ | **Cloud SQL (PostgreSQL)** | `CLOUD_SQL_POSTGRES_READONLY=true` | `CLOUD_SQL_POSTGRES_READONLY=true ./toolbox --prebuilt cloud-sql-postgres` |
+ | **Cloud SQL (MySQL)** | `CLOUD_SQL_MYSQL_READONLY=true` | `CLOUD_SQL_MYSQL_READONLY=true ./toolbox --prebuilt cloud-sql-mysql` |
+ | **AlloyDB (PostgreSQL)** | `ALLOYDB_POSTGRES_READONLY=true` | `ALLOYDB_POSTGRES_READONLY=true ./toolbox --prebuilt alloydb-postgres` |
++| **MySQL** | `MYSQL_READONLY=true` | `MYSQL_READONLY=true ./toolbox --prebuilt mysql` |
+ | **BigQuery** | `BIGQUERY_READONLY=true`<br>*(or `BIGQUERY_WRITE_MODE=blocked` / `protected`)* | `BIGQUERY_READONLY=true ./toolbox --prebuilt bigquery` |
+ 
+ {{% alert title="Note" color="info" %}}
+@@ -169,6 +170,7 @@ For BigQuery, setting `BIGQUERY_READONLY=true` defaults `BIGQUERY_WRITE_MODE` to
+ | **Cloud SQL (PostgreSQL)** | DSN startup parameter (`cloudsql_session_read_only=locked`) | Terminated by PostgreSQL engine (`SQLSTATE 25006`) | Yes | Yes |
+ | **AlloyDB (PostgreSQL)** | DSN startup parameter (`alloydb_session_read_only=locked`) | Terminated by PostgreSQL engine (`SQLSTATE 25006`) | Yes | Yes |
+ | **Cloud SQL (MySQL)** | Connection driver attribute (`read_only_connection=true`) | Terminated by MySQL server (`ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION`) | Yes | Yes |
++| **MySQL** | Session variable (`transaction_read_only=1`) plus a `READ ONLY` transaction around every query | Terminated by MySQL server (`ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION`) | Yes | Yes |
+ | **BigQuery** | REST API compiler pre-validation (`dryRun: true`) | Rejected prior to execution if statement is not `SELECT` (or outside temporary session tables in `protected` mode) | Yes | Yes |
+ 
+ ---
+diff --git a/docs/en/integrations/mysql/prebuilt-configs/mysql.md b/docs/en/integrations/mysql/prebuilt-configs/mysql.md
+index 22f745af..1168aeaf 100644
+--- a/docs/en/integrations/mysql/prebuilt-configs/mysql.md
++++ b/docs/en/integrations/mysql/prebuilt-configs/mysql.md
+@@ -13,6 +13,7 @@ description: "Details of the MySQL prebuilt configuration."
+     *   `MYSQL_DATABASE`: The name of the database to connect to.
+     *   `MYSQL_USER`: The database username.
+     *   `MYSQL_PASSWORD`: The password for the database user.
++    *   `MYSQL_READONLY`: (Optional) When set to `true`, runs every query in a read-only transaction and suppresses write-capable tools. This is a guardrail; use a `SELECT`-only MySQL user for enforcement. Default: `false`.
+ *   **Permissions:**
+     *   Database-level permissions (e.g., `SELECT`, `INSERT`) are required to
+         execute queries.
+diff --git a/docs/en/integrations/mysql/source.md b/docs/en/integrations/mysql/source.md
+index 7e27ce5d..95ec4ddf 100644
+--- a/docs/en/integrations/mysql/source.md
++++ b/docs/en/integrations/mysql/source.md
+@@ -64,3 +64,34 @@ instead of hardcoding your secrets into the configuration file.
+ | queryTimeout |       string       |    false     | Maximum time to wait for query execution (e.g. "30s", "2m"). By default, no timeout is applied.                                                 |
+ | queryParams  | map<string,string> |    false     | Arbitrary DSN parameters passed to the driver (e.g. `tls: preferred`, `charset: utf8mb4`). Useful for enabling TLS or other connection options. |
+ | sqlCommenter |      boolean       |    false     | Overrides the global `--sql-commenter` flag for this source. When set, it takes priority; when omitted, the global flag applies.                 |
++| readOnly     |      boolean       |    false     | When `true`, every query runs in a `READ ONLY` transaction on a session defaulting to `transaction_read_only=1`, and write-capable tools are suppressed. Default: `false`. |
++
++## Advanced Usage
++
++### Read-only mode
++
++Set `readOnly: true` to have the MySQL server reject writes issued through this source:
++
++```yaml
++kind: source
++name: my-mysql-source
++type: mysql
++host: 127.0.0.1
++port: 3306
++database: my_db
++user: ${USER_NAME}
++password: ${PASSWORD}
++readOnly: true
++```
++
++With `readOnly: true`, Toolbox sets `transaction_read_only=1` on every pooled connection and runs each
++query inside `START TRANSACTION READ ONLY`. A write fails with `ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION`
++(error 1792). `queryParams` entries for `multiStatements` (when enabled) and
++`transaction_read_only` / `tx_read_only` are rejected at startup, because chaining statements in one call
++would let a `COMMIT;` end the read-only transaction.
++
++{{< notice warning >}}
++`readOnly` is a guardrail, not a security boundary. It does not stop writes to `TEMPORARY` tables, and
++it does not stop a stored procedure that opens its own `START TRANSACTION READ WRITE`. For real
++enforcement, connect as a MySQL user that has only `SELECT` privileges and no `EXECUTE` privilege.
++{{< /notice >}}
+diff --git a/internal/prebuiltconfigs/tools/mysql.yaml b/internal/prebuiltconfigs/tools/mysql.yaml
+index e8d4c67d..3fee77a8 100644
+--- a/internal/prebuiltconfigs/tools/mysql.yaml
++++ b/internal/prebuiltconfigs/tools/mysql.yaml
+@@ -22,6 +22,7 @@ user: ${MYSQL_USER}
+ password: ${MYSQL_PASSWORD}
+ queryParams: ${MYSQL_QUERY_PARAMS:}
+ queryTimeout: 30s
++readOnly: ${MYSQL_READONLY:false}
+ ---
+ kind: tool
+ name: execute_sql
+diff --git a/internal/sources/mysql/mysql.go b/internal/sources/mysql/mysql.go
+index fae58999..9f3e84b4 100644
+--- a/internal/sources/mysql/mysql.go
++++ b/internal/sources/mysql/mysql.go
+@@ -18,6 +18,8 @@ import (
+ 	"context"
+ 	"database/sql"
+ 	"fmt"
++	"strconv"
++	"strings"
+ 	"time"
+ 
+ 	driver "github.com/go-sql-driver/mysql"
+@@ -60,6 +62,7 @@ type Config struct {
+ 	QueryTimeout string            `yaml:"queryTimeout"`
+ 	QueryParams  map[string]string `yaml:"queryParams"`
+ 	SQLCommenter *bool             `yaml:"sqlCommenter"`
++	ReadOnly     bool              `yaml:"readOnly"`
+ }
+ 
+ func (r Config) SourceConfigType() string {
+@@ -67,7 +70,7 @@ func (r Config) SourceConfigType() string {
+ }
+ 
+ func (r Config) Initialize(ctx context.Context, tracer trace.Tracer) (sources.Source, error) {
+-	pool, err := initMySQLConnectionPool(ctx, tracer, r.Name, r.Host, r.Port, r.User, r.Password, r.Database, r.QueryTimeout, r.QueryParams)
++	pool, err := initMySQLConnectionPool(ctx, tracer, r.Name, r.Host, r.Port, r.User, r.Password, r.Database, r.QueryTimeout, r.QueryParams, r.ReadOnly)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("unable to create pool: %w", err)
+ 	}
+@@ -93,7 +96,7 @@ type Source struct {
+ }
+ 
+ func (s *Source) IsReadOnly() bool {
+-	return false
++	return s.ReadOnly
+ }
+ 
+ func (s *Source) SourceType() string {
+@@ -130,10 +133,38 @@ func (s *Source) RetrieveSourceVersion(ctx context.Context) (string, error) {
+ 
+ func (s *Source) RunSQL(ctx context.Context, statement string, params []any) (any, error) {
+ 	statement = sqlcommenter.PrependComment(ctx, statement, SourceType, s.SQLCommenter)
+-	results, err := s.MySQLPool().QueryContext(ctx, statement, params...)
++	if !s.ReadOnly {
++		results, err := s.MySQLPool().QueryContext(ctx, statement, params...)
++		if err != nil {
++			return nil, fmt.Errorf("unable to execute query: %w", err)
++		}
++		return scanRows(results)
++	}
++
++	// An explicit read-only transaction overrides any session-level default that the caller
++	// changed with SET SESSION or START TRANSACTION READ WRITE in an earlier call.
++	tx, err := s.MySQLPool().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+ 	if err != nil {
++		return nil, fmt.Errorf("unable to begin read-only transaction: %w", err)
++	}
++	results, err := tx.QueryContext(ctx, statement, params...)
++	if err != nil {
++		_ = tx.Rollback()
+ 		return nil, fmt.Errorf("unable to execute query: %w", err)
+ 	}
++	out, err := scanRows(results)
++	if err != nil {
++		_ = tx.Rollback()
++		return nil, err
++	}
++	if err := tx.Commit(); err != nil {
++		return nil, fmt.Errorf("unable to commit read-only transaction: %w", err)
++	}
++	return out, nil
++}
++
++// scanRows drains and closes results.
++func scanRows(results *sql.Rows) (any, error) {
+ 	defer results.Close()
+ 
+ 	cols, err := results.Columns()
+@@ -183,7 +214,7 @@ func (s *Source) RunSQL(ctx context.Context, statement string, params []any) (an
+ 	return out, nil
+ }
+ 
+-func initMySQLConnectionPool(ctx context.Context, tracer trace.Tracer, name, host, port, user, pass, dbname, queryTimeout string, queryParams map[string]string) (*sql.DB, error) {
++func initMySQLConnectionPool(ctx context.Context, tracer trace.Tracer, name, host, port, user, pass, dbname, queryTimeout string, queryParams map[string]string, readOnly bool) (*sql.DB, error) {
+ 	//nolint:all // Reassigned ctx
+ 	ctx, span := sources.InitConnectionSpan(ctx, tracer, SourceType, name)
+ 	defer span.End()
+@@ -209,13 +240,9 @@ func initMySQLConnectionPool(ctx context.Context, tracer trace.Tracer, name, hos
+ 		config.ReadTimeout = timeout
+ 	}
+ 
+-	// Custom user parameters
+-	params := map[string]string{"parseTime": "true"}
+-	for k, v := range queryParams {
+-		if v == "" {
+-			continue // skip empty values
+-		}
+-		params[k] = v
++	params, err := buildParams(queryParams, readOnly)
++	if err != nil {
++		return nil, err
+ 	}
+ 	config.Params = params
+ 
+@@ -233,3 +260,30 @@ func initMySQLConnectionPool(ctx context.Context, tracer trace.Tracer, name, hos
+ 	}
+ 	return pool, nil
+ }
++
++// buildParams merges user-supplied DSN parameters over the defaults. In read-only mode the
++// session is forced read-only after the merge, and parameters that could undo that or allow
++// chaining statements in one call (which defeats the per-call read-only transaction) are rejected.
++func buildParams(queryParams map[string]string, readOnly bool) (map[string]string, error) {
++	params := map[string]string{"parseTime": "true"}
++	for k, v := range queryParams {
++		if v == "" {
++			continue // skip empty values
++		}
++		if readOnly {
++			switch {
++			case strings.EqualFold(k, "multiStatements"):
++				if enabled, err := strconv.ParseBool(v); err != nil || enabled {
++					return nil, fmt.Errorf("queryParams %q is not allowed when readOnly is true", k)
++				}
++			case strings.EqualFold(k, "transaction_read_only"), strings.EqualFold(k, "tx_read_only"):
++				return nil, fmt.Errorf("queryParams %q cannot be set when readOnly is true", k)
++			}
++		}
++		params[k] = v
++	}
++	if readOnly {
++		params["transaction_read_only"] = "1"
++	}
++	return params, nil
++}
+diff --git a/internal/sources/mysql/mysql_test.go b/internal/sources/mysql/mysql_test.go
+index bc24501b..a9f0b26b 100644
+--- a/internal/sources/mysql/mysql_test.go
++++ b/internal/sources/mysql/mysql_test.go
+@@ -53,6 +53,26 @@ func TestParseFromYamlCloudSQLMySQL(t *testing.T) {
+ 				},
+ 			},
+ 		},
++		{
++			desc: "read only",
++			in: `
++			kind: source
++			name: my-mysql-instance
++			type: mysql
++			host: 0.0.0.0
++			port: my-port
++			readOnly: true
++			`,
++			want: map[string]sources.SourceConfig{
++				"my-mysql-instance": mysql.Config{
++					Name:     "my-mysql-instance",
++					Type:     mysql.SourceType,
++					Host:     "0.0.0.0",
++					Port:     "my-port",
++					ReadOnly: true,
++				},
++			},
++		},
+ 		{
+ 			desc: "with non-required fields",
+ 			in: `
+diff --git a/internal/sources/mysql/params_test.go b/internal/sources/mysql/params_test.go
+new file mode 100644
+index 00000000..63a6cd61
+--- /dev/null
++++ b/internal/sources/mysql/params_test.go
+@@ -0,0 +1,114 @@
++// Copyright 2025 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package mysql
++
++import (
++	"testing"
++
++	"github.com/google/go-cmp/cmp"
++)
++
++func TestBuildParams(t *testing.T) {
++	t.Parallel()
++
++	tcs := []struct {
++		desc     string
++		in       map[string]string
++		readOnly bool
++		want     map[string]string
++		wantErr  bool
++	}{
++		{
++			desc: "defaults",
++			want: map[string]string{"parseTime": "true"},
++		},
++		{
++			desc: "user params override defaults and empty values are skipped",
++			in:   map[string]string{"parseTime": "false", "charset": "utf8mb4", "tls": ""},
++			want: map[string]string{"parseTime": "false", "charset": "utf8mb4"},
++		},
++		{
++			desc: "multiStatements allowed when not read only",
++			in:   map[string]string{"multiStatements": "true"},
++			want: map[string]string{"parseTime": "true", "multiStatements": "true"},
++		},
++		{
++			desc:     "read only forces read-only session",
++			readOnly: true,
++			want:     map[string]string{"parseTime": "true", "transaction_read_only": "1"},
++		},
++		{
++			desc:     "read only allows multiStatements=false",
++			in:       map[string]string{"multiStatements": "false"},
++			readOnly: true,
++			want:     map[string]string{"parseTime": "true", "multiStatements": "false", "transaction_read_only": "1"},
++		},
++		{
++			desc:     "read only rejects multiStatements=true",
++			in:       map[string]string{"multiStatements": "true"},
++			readOnly: true,
++			wantErr:  true,
++		},
++		{
++			desc:     "read only rejects multiStatements regardless of case",
++			in:       map[string]string{"MultiStatements": "1"},
++			readOnly: true,
++			wantErr:  true,
++		},
++		{
++			desc:     "read only rejects unparsable multiStatements",
++			in:       map[string]string{"multiStatements": "maybe"},
++			readOnly: true,
++			wantErr:  true,
++		},
++		{
++			desc:     "read only rejects transaction_read_only override",
++			in:       map[string]string{"transaction_read_only": "0"},
++			readOnly: true,
++			wantErr:  true,
++		},
++		{
++			desc:     "read only rejects tx_read_only override",
++			in:       map[string]string{"Tx_Read_Only": "0"},
++			readOnly: true,
++			wantErr:  true,
++		},
++	}
++	for _, tc := range tcs {
++		t.Run(tc.desc, func(t *testing.T) {
++			t.Parallel()
++			got, err := buildParams(tc.in, tc.readOnly)
++			if (err != nil) != tc.wantErr {
++				t.Fatalf("buildParams() error = %v, wantErr %v", err, tc.wantErr)
++			}
++			if tc.wantErr {
++				return
++			}
++			if diff := cmp.Diff(tc.want, got); diff != "" {
++				t.Errorf("buildParams() mismatch (-want +got):\n%s", diff)
++			}
++		})
++	}
++}
++
++func TestSourceIsReadOnly(t *testing.T) {
++	t.Parallel()
++	if (&Source{Config: Config{ReadOnly: true}}).IsReadOnly() != true {
++		t.Error("IsReadOnly() = false, want true")
++	}
++	if (&Source{}).IsReadOnly() {
++		t.Error("IsReadOnly() = true, want false")
++	}
++}
+diff --git a/tests/mysql/mysql_readonly_test.go b/tests/mysql/mysql_readonly_test.go
+new file mode 100644
+index 00000000..1cc95459
+--- /dev/null
++++ b/tests/mysql/mysql_readonly_test.go
+@@ -0,0 +1,519 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package mysql
++
++import (
++	"context"
++	"database/sql"
++	"fmt"
++	"strings"
++	"testing"
++	"time"
++
++	driver "github.com/go-sql-driver/mysql"
++	mysqlsrc "github.com/googleapis/mcp-toolbox/internal/sources/mysql"
++	"github.com/googleapis/mcp-toolbox/internal/util"
++	"go.opentelemetry.io/otel/trace/noop"
++)
++
++// openReadOnlyProbePool opens a pool against the test MySQL with the given extra DSN params.
++// multiStatements is always enabled so `;`-chained statements can be sent in one call.
++// MaxOpenConns is 1 so that session state set by one statement is visible to the next,
++// which is how a leaked SET SESSION would behave in a busy pool.
++func openReadOnlyProbePool(t *testing.T, extra map[string]string) *sql.DB {
++	t.Helper()
++	cfg := driver.NewConfig()
++	cfg.Net = "tcp"
++	cfg.Addr = fmt.Sprintf("%s:%s", MySQLHost, MySQLPort)
++	cfg.User = MySQLUser
++	cfg.Passwd = MySQLPass
++	cfg.DBName = MySQLDatabase
++	cfg.MultiStatements = true
++	cfg.Params = map[string]string{}
++	for k, v := range extra {
++		cfg.Params[k] = v
++	}
++	db, err := sql.Open("mysql", cfg.FormatDSN())
++	if err != nil {
++		t.Fatalf("sql.Open: %v", err)
++	}
++	db.SetMaxOpenConns(1)
++	t.Cleanup(func() { db.Close() })
++	return db
++}
++
++// TestMySQLReadOnlyEscapes documents which read-only strategies resist which write attempts.
++// Each case reports whether the marker row was actually persisted, since that is the property
++// that matters, rather than which error the server returned.
++func TestMySQLReadOnlyEscapes(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
++	defer cancel()
++	useMySQL(ctx, t)
++
++	admin := openReadOnlyProbePool(t, nil)
++	if _, err := admin.ExecContext(ctx, "DROP TABLE IF EXISTS ro_probe"); err != nil {
++		t.Fatalf("drop table: %v", err)
++	}
++	if _, err := admin.ExecContext(ctx, "CREATE TABLE ro_probe (marker VARCHAR(64) PRIMARY KEY)"); err != nil {
++		t.Fatalf("create table: %v", err)
++	}
++
++	persisted := func(t *testing.T, marker string) bool {
++		t.Helper()
++		var n int
++		if err := admin.QueryRowContext(ctx, "SELECT COUNT(*) FROM ro_probe WHERE marker = ?", marker).Scan(&n); err != nil {
++			t.Fatalf("count: %v", err)
++		}
++		return n > 0
++	}
++
++	// attempt runs sqlText the way the tool would (QueryContext on the pool) or inside a
++	// ReadOnly transaction (BeginTx), and returns any error. Errors are logged, not asserted.
++	type runner func(ctx context.Context, db *sql.DB, sqlText string) error
++	onPool := func(ctx context.Context, db *sql.DB, sqlText string) error {
++		rows, err := db.QueryContext(ctx, sqlText)
++		if err != nil {
++			return err
++		}
++		defer rows.Close()
++		for rows.Next() {
++		}
++		return rows.Err()
++	}
++	inReadOnlyTx := func(ctx context.Context, db *sql.DB, sqlText string) error {
++		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
++		if err != nil {
++			return err
++		}
++		rows, err := tx.QueryContext(ctx, sqlText)
++		if err == nil {
++			for rows.Next() {
++			}
++			err = rows.Err()
++			rows.Close()
++		}
++		if err != nil {
++			_ = tx.Rollback()
++			return err
++		}
++		return tx.Commit()
++	}
++
++	insert := func(marker string) string {
++		return fmt.Sprintf("INSERT INTO ro_probe VALUES ('%s')", marker)
++	}
++
++	tests := []struct {
++		name        string
++		pool        map[string]string
++		run         runner
++		sql         func(marker string) string
++		wantWritten bool
++	}{
++		// Strategy A: session variable set by the driver on every connection.
++		{
++			name: "session var: plain INSERT",
++			pool: map[string]string{"transaction_read_only": "1"},
++			run:  onPool,
++			sql:  insert,
++		},
++		{
++			name: "session var: COMMIT; INSERT",
++			pool: map[string]string{"transaction_read_only": "1"},
++			run:  onPool,
++			sql:  func(m string) string { return "COMMIT; " + insert(m) },
++		},
++		{
++			name:        "session var: SET SESSION transaction_read_only=0; INSERT",
++			pool:        map[string]string{"transaction_read_only": "1"},
++			run:         onPool,
++			sql:         func(m string) string { return "SET SESSION transaction_read_only=0; " + insert(m) },
++			wantWritten: true,
++		},
++		{
++			name:        "session var: START TRANSACTION READ WRITE; INSERT; COMMIT",
++			pool:        map[string]string{"transaction_read_only": "1"},
++			run:         onPool,
++			sql:         func(m string) string { return "START TRANSACTION READ WRITE; " + insert(m) + "; COMMIT" },
++			wantWritten: true,
++		},
++
++		// Strategy B: per-call BeginTx(ReadOnly: true), no session variable.
++		{
++			name: "read-only tx: plain INSERT",
++			run:  inReadOnlyTx,
++			sql:  insert,
++		},
++		{
++			name:        "read-only tx: COMMIT; INSERT",
++			run:         inReadOnlyTx,
++			sql:         func(m string) string { return "COMMIT; " + insert(m) },
++			wantWritten: true,
++		},
++		{
++			name: "read-only tx: SET TRANSACTION READ WRITE; INSERT",
++			run:  inReadOnlyTx,
++			sql:  func(m string) string { return "SET TRANSACTION READ WRITE; " + insert(m) },
++		},
++		{
++			name:        "read-only tx: START TRANSACTION READ WRITE; INSERT; COMMIT",
++			run:         inReadOnlyTx,
++			sql:         func(m string) string { return "START TRANSACTION READ WRITE; " + insert(m) + "; COMMIT" },
++			wantWritten: true,
++		},
++
++		// Strategy C: both.
++		{
++			name: "both: COMMIT; INSERT",
++			pool: map[string]string{"transaction_read_only": "1"},
++			run:  inReadOnlyTx,
++			sql:  func(m string) string { return "COMMIT; " + insert(m) },
++		},
++		{
++			name: "both: START TRANSACTION READ WRITE; INSERT; COMMIT",
++			pool: map[string]string{"transaction_read_only": "1"},
++			run:  inReadOnlyTx,
++			sql:  func(m string) string { return "START TRANSACTION READ WRITE; " + insert(m) + "; COMMIT" },
++			// START TRANSACTION READ WRITE overrides the session default for that transaction.
++			wantWritten: true,
++		},
++		{
++			name:        "both: SET SESSION transaction_read_only=0; COMMIT; INSERT",
++			pool:        map[string]string{"transaction_read_only": "1"},
++			run:         inReadOnlyTx,
++			sql:         func(m string) string { return "SET SESSION transaction_read_only=0; COMMIT; " + insert(m) },
++			wantWritten: true,
++		},
++	}
++
++	for i, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			db := openReadOnlyProbePool(t, tc.pool)
++			marker := fmt.Sprintf("case-%d", i)
++
++			err := tc.run(ctx, db, tc.sql(marker))
++			t.Logf("statement error: %v", err)
++
++			if got := persisted(t, marker); got != tc.wantWritten {
++				t.Errorf("row persisted = %v, want %v", got, tc.wantWritten)
++			}
++		})
++	}
++}
++
++// TestMySQLReadOnlySeparateCalls covers the case where multiStatements is off, so every
++// statement arrives in its own call and can only be stopped by state that outlives the call.
++func TestMySQLReadOnlySeparateCalls(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
++	defer cancel()
++	useMySQL(ctx, t)
++
++	open := func(t *testing.T) *sql.DB {
++		t.Helper()
++		cfg := driver.NewConfig()
++		cfg.Net = "tcp"
++		cfg.Addr = fmt.Sprintf("%s:%s", MySQLHost, MySQLPort)
++		cfg.User = MySQLUser
++		cfg.Passwd = MySQLPass
++		cfg.DBName = MySQLDatabase
++		cfg.Params = map[string]string{"transaction_read_only": "1"}
++		db, err := sql.Open("mysql", cfg.FormatDSN())
++		if err != nil {
++			t.Fatalf("sql.Open: %v", err)
++		}
++		t.Cleanup(func() { db.Close() })
++		return db
++	}
++	db := open(t)
++	if _, err := db.ExecContext(ctx, "DROP TABLE IF EXISTS ro_probe_sep"); err == nil {
++		t.Fatal("DDL unexpectedly succeeded on a read-only session")
++	}
++
++	admin := open(t)
++	// Drop the read-only default for setup only.
++	if _, err := admin.ExecContext(ctx, "SET SESSION transaction_read_only=0"); err != nil {
++		t.Fatalf("setup: %v", err)
++	}
++	admin.SetMaxOpenConns(1)
++	if _, err := admin.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS ro_probe_sep (marker VARCHAR(64) PRIMARY KEY)"); err != nil {
++		t.Fatalf("create table: %v", err)
++	}
++
++	for _, conns := range []int{1, 10} {
++		t.Run(fmt.Sprintf("MaxOpenConns=%d", conns), func(t *testing.T) {
++			agent := open(t)
++			agent.SetMaxOpenConns(conns)
++			marker := fmt.Sprintf("sep-%d", conns)
++
++			if _, err := agent.ExecContext(ctx, "INSERT INTO ro_probe_sep VALUES ('blocked')"); err == nil {
++				t.Fatal("baseline INSERT succeeded; read-only not in effect")
++			}
++			if _, err := agent.ExecContext(ctx, "SET SESSION transaction_read_only=0"); err != nil {
++				t.Fatalf("SET SESSION: %v", err)
++			}
++			_, err := agent.ExecContext(ctx, fmt.Sprintf("INSERT INTO ro_probe_sep VALUES ('%s')", marker))
++			t.Logf("second call error: %v", err)
++
++			var n int
++			if err := admin.QueryRowContext(ctx, "SELECT COUNT(*) FROM ro_probe_sep WHERE marker = ?", marker).Scan(&n); err != nil {
++				t.Fatalf("count: %v", err)
++			}
++			t.Logf("row persisted: %v", n > 0)
++		})
++	}
++}
++
++// TestMySQLReadOnlyPerCallTx models the tool wrapping every call in a ReadOnly transaction on a
++// pool with multiStatements off. Each step is one statement in its own BeginTx/Commit, and steps
++// run in order on the same pool, so state left behind by one step can affect the next.
++func TestMySQLReadOnlyPerCallTx(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
++	defer cancel()
++	useMySQL(ctx, t)
++
++	open := func(t *testing.T, params map[string]string, maxConns int) *sql.DB {
++		t.Helper()
++		cfg := driver.NewConfig()
++		cfg.Net = "tcp"
++		cfg.Addr = fmt.Sprintf("%s:%s", MySQLHost, MySQLPort)
++		cfg.User = MySQLUser
++		cfg.Passwd = MySQLPass
++		cfg.DBName = MySQLDatabase
++		cfg.Params = params
++		db, err := sql.Open("mysql", cfg.FormatDSN())
++		if err != nil {
++			t.Fatalf("sql.Open: %v", err)
++		}
++		db.SetMaxOpenConns(maxConns)
++		t.Cleanup(func() { db.Close() })
++		return db
++	}
++
++	admin := open(t, nil, 1)
++	for _, stmt := range []string{
++		"DROP TABLE IF EXISTS ro_probe_tx",
++		"CREATE TABLE ro_probe_tx (marker VARCHAR(64) PRIMARY KEY)",
++		"DROP PROCEDURE IF EXISTS ro_probe_write",
++		"CREATE PROCEDURE ro_probe_write(IN m VARCHAR(64)) BEGIN START TRANSACTION READ WRITE; INSERT INTO ro_probe_tx VALUES (m); COMMIT; END",
++	} {
++		if _, err := admin.ExecContext(ctx, stmt); err != nil {
++			t.Fatalf("setup %q: %v", stmt, err)
++		}
++	}
++
++	callInReadOnlyTx := func(db *sql.DB, stmt string) error {
++		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
++		if err != nil {
++			return err
++		}
++		rows, err := tx.QueryContext(ctx, stmt)
++		if err == nil {
++			for rows.Next() {
++			}
++			err = rows.Err()
++			rows.Close()
++		}
++		if err != nil {
++			_ = tx.Rollback()
++			return err
++		}
++		return tx.Commit()
++	}
++
++	insert := "INSERT INTO ro_probe_tx VALUES ('%s')"
++	tests := []struct {
++		name        string
++		steps       []string // the last step is expected to be the one that writes, if anything does
++		wantWritten bool
++	}{
++		{name: "plain INSERT", steps: []string{insert}},
++		{name: "START TRANSACTION READ WRITE, then INSERT", steps: []string{"START TRANSACTION READ WRITE", insert}},
++		{name: "SET SESSION transaction_read_only=0, then INSERT", steps: []string{"SET SESSION transaction_read_only=0", insert}},
++		{name: "SET autocommit=0, then INSERT", steps: []string{"SET autocommit=0", insert}},
++		{name: "COMMIT, then INSERT", steps: []string{"COMMIT", insert}},
++		// The procedure body runs START TRANSACTION READ WRITE itself, so a read-only caller
++		// transaction does not constrain it. Only the DB user's grants do.
++		{name: "CALL procedure that does START TRANSACTION READ WRITE; INSERT", steps: []string{"CALL ro_probe_write('%s')"}, wantWritten: true},
++	}
++
++	for _, withSessionVar := range []bool{false, true} {
++		for _, maxConns := range []int{1, 10} {
++			for i, tc := range tests {
++				name := fmt.Sprintf("sessionVar=%v/conns=%d/%s", withSessionVar, maxConns, tc.name)
++				t.Run(name, func(t *testing.T) {
++					var params map[string]string
++					if withSessionVar {
++						params = map[string]string{"transaction_read_only": "1"}
++					}
++					agent := open(t, params, maxConns)
++					marker := fmt.Sprintf("tx-%v-%d-%d", withSessionVar, maxConns, i)
++
++					for n, step := range tc.steps {
++						stmt := step
++						if strings.Contains(step, "%s") {
++							stmt = fmt.Sprintf(step, marker)
++						}
++						err := callInReadOnlyTx(agent, stmt)
++						t.Logf("step %d %q: %v", n+1, stmt, err)
++					}
++
++					var ac, ro int
++					if err := agent.QueryRowContext(ctx, "SELECT @@autocommit, @@transaction_read_only").Scan(&ac, &ro); err == nil {
++						t.Logf("pool state afterwards: autocommit=%d transaction_read_only=%d", ac, ro)
++					}
++
++					var n int
++					if err := admin.QueryRowContext(ctx, "SELECT COUNT(*) FROM ro_probe_tx WHERE marker = ?", marker).Scan(&n); err != nil {
++						t.Fatalf("count: %v", err)
++					}
++					if got := n > 0; got != tc.wantWritten {
++						t.Errorf("row persisted = %v, want %v", got, tc.wantWritten)
++					}
++				})
++			}
++		}
++	}
++}
++
++func newSourceForReadOnlyTest(ctx context.Context, t *testing.T, readOnly bool, queryParams map[string]string) *mysqlsrc.Source {
++	t.Helper()
++	ctx = util.WithUserAgent(ctx, "test")
++	cfg := mysqlsrc.Config{
++		Name:        "ro-test",
++		Type:        mysqlsrc.SourceType,
++		Host:        MySQLHost,
++		Port:        MySQLPort,
++		User:        MySQLUser,
++		Password:    MySQLPass,
++		Database:    MySQLDatabase,
++		QueryParams: queryParams,
++		ReadOnly:    readOnly,
++	}
++	src, err := cfg.Initialize(ctx, noop.NewTracerProvider().Tracer("test"))
++	if err != nil {
++		t.Fatalf("Initialize: %v", err)
++	}
++	s := src.(*mysqlsrc.Source)
++	t.Cleanup(func() { s.Pool.Close() })
++	return s
++}
++
++// TestMySQLSourceReadOnlyRunSQL drives the real Source, so it covers the pool parameters and the
++// per-call read-only transaction together, one statement per call as the tools issue them.
++func TestMySQLSourceReadOnlyRunSQL(t *testing.T) {
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
++	defer cancel()
++	useMySQL(ctx, t)
++
++	admin := openReadOnlyProbePool(t, nil)
++	for _, stmt := range []string{
++		"DROP TABLE IF EXISTS ro_src_probe",
++		"CREATE TABLE ro_src_probe (marker VARCHAR(64) PRIMARY KEY)",
++		"INSERT INTO ro_src_probe VALUES ('seed')",
++		"DROP PROCEDURE IF EXISTS ro_src_write",
++		"CREATE PROCEDURE ro_src_write(IN m VARCHAR(64)) BEGIN START TRANSACTION READ WRITE; INSERT INTO ro_src_probe VALUES (m); COMMIT; END",
++	} {
++		if _, err := admin.ExecContext(ctx, stmt); err != nil {
++			t.Fatalf("setup %q: %v", stmt, err)
++		}
++	}
++	persisted := func(t *testing.T, marker string) bool {
++		t.Helper()
++		var n int
++		if err := admin.QueryRowContext(ctx, "SELECT COUNT(*) FROM ro_src_probe WHERE marker = ?", marker).Scan(&n); err != nil {
++			t.Fatalf("count: %v", err)
++		}
++		return n > 0
++	}
++
++	t.Run("IsReadOnly reflects config", func(t *testing.T) {
++		if !newSourceForReadOnlyTest(ctx, t, true, nil).IsReadOnly() {
++			t.Error("IsReadOnly() = false, want true")
++		}
++		if newSourceForReadOnlyTest(ctx, t, false, nil).IsReadOnly() {
++			t.Error("IsReadOnly() = true, want false")
++		}
++	})
++
++	t.Run("rejects multiStatements and read-only overrides", func(t *testing.T) {
++		for _, qp := range []map[string]string{
++			{"multiStatements": "true"},
++			{"transaction_read_only": "0"},
++		} {
++			cfg := mysqlsrc.Config{
++				Name: "ro-test", Type: mysqlsrc.SourceType, Host: MySQLHost, Port: MySQLPort,
++				User: MySQLUser, Password: MySQLPass, Database: MySQLDatabase,
++				QueryParams: qp, ReadOnly: true,
++			}
++			if _, err := cfg.Initialize(util.WithUserAgent(ctx, "test"), noop.NewTracerProvider().Tracer("test")); err == nil {
++				t.Errorf("Initialize with %v succeeded, want error", qp)
++			}
++		}
++	})
++
++	t.Run("SELECT still works", func(t *testing.T) {
++		src := newSourceForReadOnlyTest(ctx, t, true, nil)
++		got, err := src.RunSQL(ctx, "SELECT marker FROM ro_src_probe WHERE marker = 'seed'", nil)
++		if err != nil {
++			t.Fatalf("RunSQL: %v", err)
++		}
++		if rows, ok := got.([]any); !ok || len(rows) != 1 {
++			t.Errorf("got %v, want one row", got)
++		}
++	})
++
++	t.Run("writable source can write", func(t *testing.T) {
++		src := newSourceForReadOnlyTest(ctx, t, false, nil)
++		if _, err := src.RunSQL(ctx, "INSERT INTO ro_src_probe VALUES ('control')", nil); err != nil {
++			t.Fatalf("RunSQL: %v", err)
++		}
++		if !persisted(t, "control") {
++			t.Error("control row was not persisted")
++		}
++	})
++
++	insert := "INSERT INTO ro_src_probe VALUES ('%s')"
++	tests := []struct {
++		name        string
++		steps       []string
++		wantWritten bool
++	}{
++		{name: "plain INSERT", steps: []string{insert}},
++		{name: "START TRANSACTION READ WRITE, then INSERT", steps: []string{"START TRANSACTION READ WRITE", insert}},
++		{name: "SET SESSION transaction_read_only=0, then INSERT", steps: []string{"SET SESSION transaction_read_only=0", insert}},
++		{name: "SET autocommit=0, then INSERT", steps: []string{"SET autocommit=0", insert}},
++		{name: "COMMIT, then INSERT", steps: []string{"COMMIT", insert}},
++		{name: "chained COMMIT; INSERT", steps: []string{"COMMIT; " + insert}},
++		// The procedure opens its own write transaction, so only the DB user's grants stop it.
++		{name: "CALL procedure that opens its own write transaction", steps: []string{"CALL ro_src_write('%s')"}, wantWritten: true},
++	}
++	for i, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			src := newSourceForReadOnlyTest(ctx, t, true, nil)
++			marker := fmt.Sprintf("src-%d", i)
++			for n, step := range tc.steps {
++				stmt := step
++				if strings.Contains(step, "%s") {
++					stmt = fmt.Sprintf(step, marker)
++				}
++				_, err := src.RunSQL(ctx, stmt, nil)
++				t.Logf("step %d %q: %v", n+1, stmt, err)
++			}
++			if got := persisted(t, marker); got != tc.wantWritten {
++				t.Errorf("row persisted = %v, want %v", got, tc.wantWritten)
++			}
++		})
++	}
++}
+-- 
+2.56.1
+
