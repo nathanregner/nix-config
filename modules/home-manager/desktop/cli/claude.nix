@@ -99,6 +99,11 @@ in
 
     home.file.".claude/statusline".source = config.lib.file.mkFlakeSymlink ./claude-statusline.nu;
 
+    # claude likes to use python
+    home.packages = [
+      pkgs.unstable.python3
+    ];
+
     programs.git.ignores = [
       ".claude"
     ];
