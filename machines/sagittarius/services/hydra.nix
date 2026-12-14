@@ -83,9 +83,12 @@ in
 
   services.prometheus.exporters.postgres.enable = true;
 
-  services.postgresql.identMap = ''
-    hydra-users nregner hydra
-  '';
+  services.postgresql = {
+    package = pkgs.postgresql_19;
+    identMap = ''
+      hydra-users nregner hydra
+    '';
+  };
 
   local.services.backup.jobs.hydra = {
     dynamicFilesFrom = "${pkgs.writers.writeNu "pg_dump-hydra"

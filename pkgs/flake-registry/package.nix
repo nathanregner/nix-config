@@ -6,13 +6,13 @@
 }:
 stdenvNoCC.mkDerivation {
   pname = "flake-registry";
-  version = "0-unstable-2026-09-14";
+  version = "0-unstable-2026-11-27";
   src = fetchFromGitHub {
     owner = "NixOS";
     repo = "flake-registry";
-    rev = "46ea0f17cf6777e156a2be6ae802d9f95d93dd5e";
+    rev = "0cf23bb0dd27be8fbdc859dc75b93eb09fe0ff94";
     fetchSubmodules = false;
-    sha256 = "sha256-qhIiRTjzwr65WpepkXWGmA4Wwl/PD/gfr3mQqeYORBY=";
+    sha256 = "sha256-o5sDxCJXmzg7gtlcvxr6DksnU1sXCR9deddT419pvm8=";
   };
   installPhase = ''
     mv flake-registry.json $out
