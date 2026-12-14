@@ -2,16 +2,19 @@
   lib,
   alsa-lib,
   autoPatchelfHook,
+  curl,
   fetchzip,
   fontconfig,
   freetype,
+  libarchive,
   libx11,
   libxi,
   libxrender,
   libxtst,
   makeWrapper,
-  nix-update-script,
+  nix,
   stdenv,
+  writers,
   zlib,
 }:
 let
@@ -82,7 +85,24 @@ stdenv.mkDerivation {
     runHook postInstall
   '';
 
-  passthru.updateScript = nix-update-script { };
+  passthru.updateScript = [
+    (lib.getExe (
+      writers.writeNuBin "update-intellij-server" {
+        makeWrapperArgs = [
+          "--prefix"
+          "PATH"
+          ":"
+          "${
+            lib.makeBinPath [
+              curl
+              libarchive
+              nix
+            ]
+          }"
+        ];
+      } ./update.nu
+    ))
+  ];
 
   meta = {
     description = "Java and Kotlin language server from IntelliJ IDEA";
