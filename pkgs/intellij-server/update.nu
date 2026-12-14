@@ -1,5 +1,5 @@
 const base = "https://download.jetbrains.com/language-server/intellij-server"
-const file = "pkgs/intellij-server/package.nix"
+const lock = "pkgs/intellij-server/version.lock"
 
 # The server has no public version feed; the only place its build number is published is
 # build.txt inside the JetBrains VS Code extension, which bundles the server.
@@ -12,10 +12,12 @@ def latest-version [] {
   | where assetType == "Microsoft.VisualStudio.Services.VSIXPackage"
   | get 0.source
 
-  # build.txt sits near the start of the archive, so bsdtar exits long before the full download
-  let out = (^curl -fsSL --compressed $vsix | ^bsdtar -xOf - extension/server/build.txt | complete).stdout
-  | str trim
-  | str replace "ILS-" ""
+  # remotezip fetches only the zip directory and build.txt via range requests, not the whole 400MB+ extension
+  let dir = mktemp --directory
+  ^remotezip -d $dir $vsix extension/server/build.txt | complete | ignore
+  let build = $dir | path join extension/server/build.txt
+  let out = if ($build | path exists) { open --raw $build | str trim | str replace "ILS-" "" } else { "" }
+  rm --recursive --force $dir
 
   if $out !~ '^\d+\.\d+\.\d+$' {
     error make { msg: $"could not determine server version, got: '($out)'" }
@@ -33,8 +35,7 @@ def source-hash [version: string, suffix: string] {
 }
 
 def main [] {
-  let text = open --raw $file
-  let old = $text | parse --regex '\n  version = "([^"]*)";' | get 0.capture0
+  let old = open --raw $lock | from json | get version
   let new = latest-version
 
   if $new == $old {
@@ -42,11 +43,20 @@ def main [] {
     return
   }
 
-  let updated = ["-aarch64.sit" ".sit" "-aarch64.tar.gz" ".tar.gz"] | reduce --fold ($text | str replace --regex '(\n  version = ")[^"]*"' $"${1}($new)\"") {|suffix, acc|
-    let escaped = $suffix | str replace --all "." '\.'
-    $acc | str replace --regex ('(url = "\$\{base\}' + $escaped + '";\n\s*hash = ")[^"]*"') $"${1}(source-hash $new $suffix)\""
+  let suffixes = {
+    aarch64-darwin: "-aarch64.sit"
+    x86_64-darwin: ".sit"
+    aarch64-linux: "-aarch64.tar.gz"
+    x86_64-linux: ".tar.gz"
   }
 
-  $updated | save --force $file
+  {
+    version: $new
+    hashes: ($suffixes | items {|system, suffix| [$system (source-hash $new $suffix)] } | into record)
+  }
+  | to json --indent 2
+  | $in + "\n"
+  | save --force $lock
+
   print $"intellij-server ($old) -> ($new)"
 }

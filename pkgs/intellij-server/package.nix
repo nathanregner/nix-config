@@ -2,42 +2,34 @@
   lib,
   alsa-lib,
   autoPatchelfHook,
-  curl,
   fetchzip,
   fontconfig,
   freetype,
-  libarchive,
   libx11,
   libxi,
   libxrender,
   libxtst,
   makeWrapper,
   nix,
+  python3Packages,
   stdenv,
   writers,
   zlib,
 }:
 let
-  version = "263.7084.0";
+  lock = builtins.fromJSON (builtins.readFile ./version.lock);
+  inherit (lock) version;
   base = "https://download.jetbrains.com/language-server/intellij-server/${version}/intellij-server-${version}";
-  sources = {
-    aarch64-darwin = {
-      url = "${base}-aarch64.sit";
-      hash = "sha256-KhTo9TKE2hsO4OYhlcQWWVSowFvUqeiZLAgz8HKGTVc=";
-    };
-    x86_64-darwin = {
-      url = "${base}.sit";
-      hash = "sha256-NLIVW4vu+T91fYi++1fVC82ZsFK41MtQQadPfHjZpVQ=";
-    };
-    aarch64-linux = {
-      url = "${base}-aarch64.tar.gz";
-      hash = "sha256-L0IKYE6MHvupEJjk/8dZV71EIj8TegtDP0zmFU4fYH8=";
-    };
-    x86_64-linux = {
-      url = "${base}.tar.gz";
-      hash = "sha256-PwxpoqkPQgaNuSlSebXxY/8XddYU3/baoq7dGRN4KF4=";
-    };
+  urls = {
+    aarch64-darwin = "${base}-aarch64.sit";
+    x86_64-darwin = "${base}.sit";
+    aarch64-linux = "${base}-aarch64.tar.gz";
+    x86_64-linux = "${base}.tar.gz";
   };
+  sources = builtins.mapAttrs (system: url: {
+    inherit url;
+    hash = lock.hashes.${system};
+  }) urls;
 in
 stdenv.mkDerivation {
   pname = "intellij-server";
@@ -94,9 +86,8 @@ stdenv.mkDerivation {
           ":"
           "${
             lib.makeBinPath [
-              curl
-              libarchive
               nix
+              python3Packages.remotezip
             ]
           }"
         ];
@@ -109,7 +100,7 @@ stdenv.mkDerivation {
     homepage = "https://www.jetbrains.com/help/intellij-vscode/About-instance.html";
     license = lib.licenses.unfree;
     mainProgram = "intellij-server";
-    platforms = builtins.attrNames sources;
+    platforms = builtins.attrNames urls;
     sourceProvenance = with lib.sourceTypes; [
       binaryBytecode
       binaryNativeCode
