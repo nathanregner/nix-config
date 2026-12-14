@@ -11,7 +11,10 @@
 
   nixpkgs.hostPlatform = "aarch64-darwin";
 
-  networking.hostName = "enceladus";
+  networking = {
+    hostName = "enceladus";
+    knownNetworkServices = [ "AX88179A" ];
+  };
 
   users.users.nregner = {
     openssh.authorizedKeys.keys = builtins.attrValues self.globals.ssh.userKeys.nregner;
