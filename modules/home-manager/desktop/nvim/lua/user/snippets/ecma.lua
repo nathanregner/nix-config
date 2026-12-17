@@ -252,7 +252,6 @@ for _, lang in ipairs({ "javascriptreact", "typescriptreact" }) do
 end
 
 for lang, lang_snippets in pairs(snippets) do
-  vim.notify("add " .. lang)
   ls.add_snippets(lang, lang_snippets, {
     key = "user." .. lang,
     default_priority = 1000,
