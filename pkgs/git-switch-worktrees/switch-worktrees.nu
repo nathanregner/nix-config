@@ -7,7 +7,7 @@ def parse-porcelain [] {
     $row
     | lines
     | each {|line| split row --number 2 " " }
-    | reduce --fold {} {|entry acc| $acc | insert $entry.0 $entry.1 }
+    | reduce --fold {} {|entry acc| $acc | insert $entry.0 ($entry | get -o 1 | default "") }
   }
 }
 
@@ -18,6 +18,8 @@ def get-current-worktree [] {
 def get-worktrees [] {
   git worktree list --porcelain
   | parse-porcelain
+  # Bare repos and detached HEADs have no branch line to switch to.
+  | where {|it| "branch" in ($it | columns) }
   | each {|it|
     {
       branch: ($it.branch | str replace 'refs/heads/' '')
