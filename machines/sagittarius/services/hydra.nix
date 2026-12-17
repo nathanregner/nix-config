@@ -37,7 +37,6 @@ in
     useSubstitutes = true;
     inherit (self.globals.services.hydra) port;
     extraConfig = ''
-      evaluator_workers = 10
       ws_endpoint = wss://hydra.nregner.net/ws
 
       using_frontend_proxy = 1
@@ -51,6 +50,12 @@ in
         Include ${config.sops.templates.hydra-webhook-secrets.path}
       </webhooks>
     '';
+  };
+
+  services.hydra-evaluator-dev = {
+    settings = {
+      evaluator_workers = 4;
+    };
   };
 
   services.hydra-queue-runner-dev = {
