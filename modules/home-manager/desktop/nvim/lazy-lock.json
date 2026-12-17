@@ -8,7 +8,7 @@
   "claudecode.nvim": { "branch": "main", "commit": "102d835c964069c9c5e37abaf05ae4f9c3ee6f00" },
   "conform.nvim": { "branch": "master", "commit": "619363c30309d29ffa631e67c8183f2a72caa373" },
   "conjure": { "branch": "main", "commit": "8a3bb39987357c1ae4d9b267e8481401d904cac4" },
-  "differ.nvim": { "branch": "main", "commit": "d78678618c26d7ecee2375d8bcc9ae866313f7ae" },
+  "diffview.nvim": { "branch": "main", "commit": "586218e1b5f0efa46bb2601ad80139c7a22a484c" },
   "dressing.nvim": { "branch": "master", "commit": "2d7c2db2507fa3c4956142ee607431ddb2828639" },
   "friendly-snippets": { "branch": "main", "commit": "6cd7280adead7f586db6fccbd15d2cac7e2188b9" },
   "gitsigns.nvim": { "branch": "main", "commit": "25050e4ed39e628282831d4cbecb1850454ce915" },

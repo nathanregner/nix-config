@@ -150,10 +150,10 @@ in
     programs.lazygit.settings.customCommands = [
       {
         key = "M";
-        command = "nvim -c Differ";
-        description = "Open differ.nvim";
+        command = "nvim -c DiffviewOpen .";
+        description = "Open diffview.nvim";
         context = "files";
-        loadingText = "opening differ.nvim";
+        loadingText = "opening diffview.nvim";
         output = "terminal";
       }
     ];
