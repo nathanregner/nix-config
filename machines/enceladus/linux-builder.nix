@@ -10,6 +10,7 @@
 {
   nix.linux-builder = {
     enable = true;
+    package = pkgs.unstable.darwin.linux-builder-vz;
     maxJobs = 8;
     supportedFeatures = [
       "benchmark"
