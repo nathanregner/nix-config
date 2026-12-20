@@ -32,24 +32,22 @@ in
   services.hydra-dev = {
     enable = true;
     package = pkgs.hydra-dev;
-    hydraURL = "https://hydra.nregner.net";
-    notificationSender = "hydra@nregner.net";
-    useSubstitutes = true;
     inherit (self.globals.services.hydra) port;
-    extraConfig = ''
-      ws_endpoint = wss://hydra.nregner.net/ws
-
-      using_frontend_proxy = 1
-      <proxy_auth>
-        user_header = X-Remote-User
-        roles_header = X-Remote-Roles
-        disable_password_login = 1
-      </proxy_auth>
-
-      <webhooks>
-        Include ${config.sops.templates.hydra-webhook-secrets.path}
-      </webhooks>
-    '';
+    includes = [
+      config.sops.templates."hydra-webhook-secrets.json".path
+    ];
+    settings = {
+      base_uri = "https://hydra.nregner.net";
+      notification_sender = "hydra@nregner.net";
+      use-substitutes = true;
+      ws_endpoint = "wss://hydra.nregner.net/ws";
+      using_frontend_proxy = true;
+      proxy_auth = {
+        user_header = "X-Remote-User";
+        roles_header = "X-Remote-Roles";
+        disable_password_login = 1;
+      };
+    };
   };
 
   services.hydra-evaluator-dev = {
@@ -126,12 +124,10 @@ in
     owner = "hydra-sentinel-server";
   };
 
-  sops.templates.hydra-webhook-secrets = {
-    content = ''
-      <github>
-        secret = ${config.sops.placeholder.hydra-github-webhook-secret}
-      </github>
-    '';
+  sops.templates."hydra-webhook-secrets.json" = {
+    content = builtins.toJSON {
+      webhooks.github.secret = config.sops.placeholder.hydra-github-webhook-secret;
+    };
     owner = "hydra";
     group = "hydra";
     mode = "0660";
