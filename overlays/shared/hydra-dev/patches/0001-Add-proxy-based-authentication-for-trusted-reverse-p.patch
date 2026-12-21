@@ -1,4 +1,4 @@
-From f00a15bb7225f704d9e7c994101a2adc6aeaa49f Mon Sep 17 00:00:00 2001
+From 7fc6a251125bddf6a39faf9f0697da5c6e584fb1 Mon Sep 17 00:00:00 2001
 From: Nathan Regner <nathanregner@gmail.com>
 Date: Sat, 2 May 2026 11:00:43 -0600
 Subject: [PATCH] Add proxy-based authentication for trusted reverse proxy
@@ -29,10 +29,10 @@ Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>
  create mode 100644 subprojects/hydra-tests/Hydra/Controller/User/proxy-auth.t
 
 diff --git a/subprojects/hydra-manual/src/configuration.md b/subprojects/hydra-manual/src/configuration.md
-index cd2e5a2f..0b473d6e 100644
+index e5a08a31..3d483087 100644
 --- a/subprojects/hydra-manual/src/configuration.md
 +++ b/subprojects/hydra-manual/src/configuration.md
-@@ -358,6 +358,61 @@ the two need not use the same names. Hydra validates the mapping at startup.
+@@ -441,6 +441,61 @@ the two need not use the same names. Hydra validates the mapping at startup.
  
  See the [OIDC documentation](oidc.md) for all settings, role handling, sign-out, and examples for Authentik and GitHub.
  
@@ -266,10 +266,10 @@ index 00000000..20f30334
 +
 +done_testing;
 diff --git a/subprojects/hydra/lib/Hydra/Controller/Root.pm b/subprojects/hydra/lib/Hydra/Controller/Root.pm
-index 578cfce8..17e35bc5 100644
+index 7b0752a1..004b9d17 100644
 --- a/subprojects/hydra/lib/Hydra/Controller/Root.pm
 +++ b/subprojects/hydra/lib/Hydra/Controller/Root.pm
-@@ -96,6 +96,17 @@ sub begin :Private {
+@@ -79,6 +79,17 @@ sub begin :Private {
      $c->stash->{localStore} = isLocalStore;
      $c->stash->{logoutToken} = logoutToken($c) if $c->user_exists;
  
@@ -288,10 +288,10 @@ index 578cfce8..17e35bc5 100644
      $c->stash->{enableSearch} = $c->config->{search_enable} // "1" ne "0";
  
 diff --git a/subprojects/hydra/lib/Hydra/Controller/User.pm b/subprojects/hydra/lib/Hydra/Controller/User.pm
-index e3f359af..d89d2fac 100644
+index 8f50001c..d9d181e4 100644
 --- a/subprojects/hydra/lib/Hydra/Controller/User.pm
 +++ b/subprojects/hydra/lib/Hydra/Controller/User.pm
-@@ -32,6 +32,11 @@ sub login_POST {
+@@ -34,6 +34,11 @@ sub login_POST {
      accessDenied($c, "Signing in with a password is disabled on this Hydra.")
          unless passwordSigninEnabled($c->config);
  
@@ -300,10 +300,10 @@ index e3f359af..d89d2fac 100644
 +        accessDenied($c, "Password login is disabled.");
 +    }
 +
-     my $username = $c->stash->{params}->{username} // "";
-     my $password = $c->stash->{params}->{password} // "";
- 
-@@ -168,6 +173,49 @@ sub valid_email_address {
+     my $p = requestParams($c, {
+         username => Str,
+         password => Str,
+@@ -173,6 +178,49 @@ sub valid_email_address {
      return length($1) <= 64 && length($2) <= 253;
  }
  
@@ -354,5 +354,5 @@ index e3f359af..d89d2fac 100644
      my ($self, $c, %args) = @_;
      my ($type, $email, $fullName) = @args{qw(type email fullName)};
 -- 
-2.56.0
+2.56.1
 
