@@ -16,6 +16,9 @@ def get-current-worktree [] {
 }
 
 def get-worktrees [] {
+  # Entries whose directory is gone would otherwise be offered as switch targets.
+  git worktree prune | complete | ignore
+
   git worktree list --porcelain
   | parse-porcelain
   # Bare repos and detached HEADs have no branch line to switch to.
@@ -64,11 +67,14 @@ def main [
 
   let selected = if ($branch == null) {
     # Interactive mode with fzf
-    let choice = ($worktrees | get branch | to text | fzf)
+    let width = $worktrees | get branch | each {|b| $b | str length } | math max
+    let lines = $worktrees | each {|w| $"($w.branch | fill --width $width)  ($w.path)" }
+    let choice = ($lines | to text | fzf)
     if ($choice | is-empty) {
       exit 1
     }
-    $worktrees | where branch == ($choice | str trim) | first
+    let name = $choice | split row --regex '\s+' | first
+    $worktrees | where branch == $name | first
   } else {
     # Direct selection mode
     let matches = $worktrees | where branch == $branch
