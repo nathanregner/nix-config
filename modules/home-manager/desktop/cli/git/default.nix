@@ -14,6 +14,7 @@
       alias = {
         convert-to-worktrees = "!${lib.getExe pkgs.local.git-convert-to-worktrees}";
         ddiff = "-c diff.external=difft diff";
+        idiff = "difftool --dir-diff -t tev-dir";
         blame-ignore-rev = "!${
           pkgs.writers.writeNu "git-blame-ignore-rev" {
             makeWrapperArgs = [
@@ -62,9 +63,12 @@
         mnemonicPrefix = true;
         renames = true;
         tool = lib.mkDefault "difftastic"; # https://difftastic.wilfred.me.uk/git.html
+        guitool = "tev";
       };
       difftool = {
         difftastic.cmd = ''difft "$MERGED" "$LOCAL" "abcdef1" "100644" "$REMOTE" "abcdef2" "100644"'';
+        tev.cmd = ''${lib.getExe pkgs.tev} "$LOCAL" "$REMOTE"'';
+        tev-dir.cmd = ''${lib.getExe pkgs.local.git-tev-dirdiff} "$LOCAL" "$REMOTE"'';
         prompt = false;
       };
       fetch = {
