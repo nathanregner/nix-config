@@ -36,21 +36,25 @@ in
     notificationSender = "hydra@nregner.net";
     useSubstitutes = true;
     inherit (self.globals.services.hydra) port;
-    extraConfig = ''
-      evaluator_workers = 10
-      ws_endpoint = wss://hydra.nregner.net/ws
+    includes = [
+      config.sops.templates.hydra-webhook-secrets.path
+    ];
+    settings = {
+      evaluator_workers = 10;
+      ws_endpoint = "wss://hydra.nregner.net/ws";
+      using_frontend_proxy = true;
+      proxy_auth = {
+        user_header = "X-Remote-User";
+        roles_header = "X-Remote-Roles";
+        disable_password_login = 1;
+      };
+    };
+  };
 
-      using_frontend_proxy = 1
-      <proxy_auth>
-        user_header = X-Remote-User
-        roles_header = X-Remote-Roles
-        disable_password_login = 1
-      </proxy_auth>
-
-      <webhooks>
-        Include ${config.sops.templates.hydra-webhook-secrets.path}
-      </webhooks>
-    '';
+  services.hydra-evaluator-dev = {
+    settings = {
+      evaluator_workers = 4;
+    };
   };
 
   services.hydra-queue-runner-dev = {

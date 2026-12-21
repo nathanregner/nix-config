@@ -27,9 +27,9 @@ in
     services.tailscale = {
       overrideLocalDns = true;
     };
-    # FIXME
-    # https://github.com/tailscale/tailscale/issues/20890
-    # https://github.com/tailscale/tailscale/issues/19139
-    # multiverse.pins.tailscale = "1.98.10";
+    networking = {
+      knownNetworkServices = [ "Wi-Fi" ];
+      search = [ "stoat-sunfish.ts.net" ];
+    };
   };
 }
