@@ -1,6 +1,7 @@
 { pkgs, ... }:
 {
   imports = [
+    ./codesign.nix
     ./hammerspoon.nix
     ./scroll-reverser.nix
   ];
