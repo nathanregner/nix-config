@@ -115,18 +115,20 @@ pub fn output(base_dirs: &dyn BaseStrategy) -> Result<()> {
         .map(|(id, pane, agent)| {
             let icon = ansi_rgb(agent.status.color(), agent.status.icon());
             let age = format_age(agent);
+            let kind = agent.kind.as_str();
             let attached = if pane.session_attached {
                 "(attached)"
             } else {
                 ""
             };
 
-            // Format: <pane_id> <icon> <age> <description> <attached>
+            // Format: <pane_id> <icon> <age> <kind> <description> <attached>
             format!(
-                "{:<5} {} {:>4} {:<30} {}",
+                "{:<5} {} {:>4} {:<6} {:<30} {}",
                 id.as_str(),
                 icon,
                 age,
+                kind,
                 pane.description,
                 attached
             )

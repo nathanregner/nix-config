@@ -1,6 +1,7 @@
 { pkgs, ... }:
 {
   imports = [
+    ./agy.nix
     ./amux.nix
     ./ast-grep
     ./aws.nix

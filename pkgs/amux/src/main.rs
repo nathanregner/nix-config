@@ -23,7 +23,7 @@ fn main() {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Hook => hooks::run(&base_dirs, std::io::stdin()),
+        Commands::Hook { agent } => hooks::run(&base_dirs, std::io::stdin(), agent),
         Commands::StatusLine { test } => {
             if let Err(err) = status_line::output(&base_dirs, test) {
                 tracing::error!("{err:#}");

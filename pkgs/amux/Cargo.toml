@@ -5,7 +5,7 @@ members = ["amux-test"]
 name = "amux"
 version = "0.1.0"
 edition = "2024"
-description = "A slop coded tmux status-line/switcher for wrangling agents (claude)"
+description = "A slop coded tmux status-line/switcher for wrangling agents (Agent Plugins 1.1.0, claude, agy)"
 
 [dependencies]
 anyhow = "1"
