@@ -110,65 +110,24 @@ in
                     ];
                     description = lib.mdDoc "The system types the build machine can execute derivations on.";
                   };
-                  supportedFeatures = mkOption {
-                    type = types.listOf types.str;
-                    default = [ ];
-                    description = lib.mdDoc "Nix system features supported by the build machine.";
-                  };
-                  mandatoryFeatures = mkOption {
-                    type = types.listOf types.str;
-                    default = [ ];
-                    description = lib.mdDoc "Mandatory Nix system features for the build machine.";
-                  };
-                  maxJobs = mkOption {
-                    type = types.ints.positive;
-                    default = 4;
-                    description = lib.mdDoc "Maximum concurrent jobs advertised for this machine.";
-                  };
-                  cpuCount = mkOption {
-                    type = types.ints.positive;
-                    default = 4;
-                    description = lib.mdDoc "CPU count advertised for this machine.";
-                  };
-                  totalMem = mkOption {
-                    type = types.ints.positive;
-                    default = 8 * 1024 * 1024 * 1024;
-                    description = lib.mdDoc "Total memory in bytes advertised for this machine.";
-                  };
-                  speedFactor = mkOption {
-                    type = types.oneOf [
-                      types.ints.positive
-                      types.float
-                    ];
-                    default = 1.0;
-                    description = lib.mdDoc "Speed factor advertised for this machine.";
-                  };
-                  pingInterval = mkOption {
-                    type = types.ints.positive;
-                    default = 10;
-                    description = lib.mdDoc "Ping interval in seconds to hydra-queue-runner.";
-                  };
-                  useSubstitutes = mkOption {
-                    type = types.bool;
-                    default = true;
-                    description = lib.mdDoc "Whether this machine uses substitutes.";
-                  };
-                  substituters = mkOption {
-                    type = types.listOf types.str;
-                    default = [ ];
-                    description = lib.mdDoc "Substituters advertised for this machine.";
-                  };
                 };
               in
               mkOption {
                 type = types.listOf (
                   types.submodule {
+                    freeformType = json.type;
                     options = base // {
                       vms = mkOption {
-                        type = types.listOf (types.submodule { options = base; });
+                        type = types.listOf (
+                          types.submodule {
+                            freeformType = json.type;
+                            options = base;
+                          }
+                        );
                         default = [ ];
                         description = lib.mdDoc ''
                           VMs hosted by this machine. The host is woken when jobs target their systems.
+                          Additional attributes are forwarded as `runner.v1.JoinMessage` fields.
                         '';
                       };
                       macAddress = mkOption {
@@ -183,7 +142,10 @@ in
                   }
                 );
                 default = [ ];
-                description = lib.mdDoc "Managed build machines and hosted VMs.";
+                description = lib.mdDoc ''
+                  Managed build machines and hosted VMs. Additional attributes on each machine or VM
+                  are forwarded as `runner.v1.JoinMessage` fields (validated against Hydra's `.proto`).
+                '';
               };
           };
         };

@@ -2,7 +2,7 @@ use crate::hydra::store::Store;
 use crate::model::{BuildMachine, BuildMachineSpec};
 use crate::proto::{
     AbortMessage, AddToStoreRequest, BuildMessage, BuildResultInfo, BuildResultState,
-    BuilderRequest, ConfigUpdate, Empty, HasPathResponse, JoinMessage, JoinResponse, LogChunk,
+    BuilderRequest, ConfigUpdate, Empty, HasPathResponse, JoinResponse, LogChunk,
     MultipartPartsRequest, MultipartPartsResponse, PROTO_API_VERSION, PingMessage,
     PresignedUploadComplete, PresignedUrlRequest, PresignedUrlResponse, RequisitesResponse,
     RunnerRequest, SimplePingMessage, StepStatus, StepUpdate, VersionCheckRequest,
@@ -35,6 +35,8 @@ use uuid::Uuid;
 
 pub const MAX_GRPC_MESSAGE_SIZE: usize = 50 * 1024 * 1024;
 const BACKWARDS_PING_INTERVAL: Duration = Duration::from_secs(30);
+const UPSTREAM_PING_INTERVAL: Duration = Duration::from_secs(10);
+const DEFAULT_STORE_DIR: &str = "/nix/store";
 const RETRY_MIN_DELAY: Duration = Duration::from_secs(3);
 const RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 
@@ -550,31 +552,6 @@ async fn connect_upstream(
         .max_encoding_message_size(MAX_GRPC_MESSAGE_SIZE))
 }
 
-fn build_join_message(spec: &BuildMachineSpec, machine_id: Uuid) -> JoinMessage {
-    JoinMessage {
-        machine_id: machine_id.to_string(),
-        systems: spec.system_strings(),
-        hostname: spec.host_name.clone(),
-        cpu_count: spec.cpu_count,
-        bogomips: spec.bogomips,
-        speed_factor: spec.speed_factor,
-        max_jobs: spec.max_jobs,
-        build_dir_avail_threshold: spec.build_dir_avail_threshold,
-        store_avail_threshold: spec.store_avail_threshold,
-        load1_threshold: spec.load1_threshold,
-        cpu_psi_threshold: spec.cpu_psi_threshold,
-        mem_psi_threshold: spec.mem_psi_threshold,
-        io_psi_threshold: spec.io_psi_threshold,
-        total_mem: spec.total_mem,
-        supported_features: spec.supported_features.clone(),
-        mandatory_features: spec.mandatory_features.clone(),
-        cgroups: spec.cgroups,
-        substituters: spec.substituters.clone(),
-        use_substitutes: spec.use_substitutes,
-        nix_version: spec.nix_version.clone(),
-    }
-}
-
 #[derive(Clone)]
 enum GuestRoute {
     Managed(Arc<MachineSlot>),
@@ -619,6 +596,8 @@ impl GrpcProxy {
         let mut slots = HashMap::new();
         for machine in &config.build_machines {
             for spec in machine.all_specs() {
+                // Validate extra JoinMessage overrides upfront against Hydra's proto schema
+                let _ = spec.to_join_message(Uuid::nil())?;
                 slots.insert(
                     spec.host_name.clone(),
                     MachineSlot::new(spec.clone(), config.boot_timeout, Arc::clone(&store)),
@@ -726,7 +705,7 @@ impl GrpcProxy {
                 version: PROTO_API_VERSION.to_string(),
                 machine_id: machine_id.to_string(),
                 hostname: slot.spec.host_name.clone(),
-                store_dir: slot.spec.store_dir.clone(),
+                store_dir: DEFAULT_STORE_DIR.to_string(),
             }))
             .await
             .context("CheckVersion RPC failed")?
@@ -749,8 +728,7 @@ impl GrpcProxy {
             _cancel_tx: cancel_tx,
         };
 
-        let join_msg = build_join_message(&slot.spec, machine_id);
-        let ping_interval_secs = slot.spec.ping_interval.max(1);
+        let join_msg = slot.spec.to_join_message(machine_id)?;
         let ping_slot = Arc::clone(&slot);
 
         let outbound = async_stream::stream! {
@@ -758,7 +736,7 @@ impl GrpcProxy {
                 message: Some(builder_request::Message::Join(join_msg)),
             };
 
-            let mut interval = tokio::time::interval(Duration::from_secs(ping_interval_secs));
+            let mut interval = tokio::time::interval(UPSTREAM_PING_INTERVAL);
             loop {
                 tokio::select! {
                     _ = &mut cancel_rx => break,

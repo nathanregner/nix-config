@@ -235,7 +235,6 @@ fn spec(host_name: &str, systems: &[System]) -> BuildMachineSpec {
     serde_json::from_value(serde_json::json!({
         "hostName": host_name,
         "systems": systems,
-        "pingInterval": 1,
     }))
     .unwrap()
 }

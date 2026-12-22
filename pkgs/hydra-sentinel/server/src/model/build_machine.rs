@@ -1,6 +1,9 @@
 use super::{MacAddress, System};
+use crate::proto::JoinMessage;
+use anyhow::Context;
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashSet};
+use uuid::Uuid;
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -10,123 +13,30 @@ pub struct BuildMachineSpec {
     /// [Nix system types](https://nixos.org/manual/nix/stable/contributing/hacking#system-type)
     pub systems: BTreeSet<System>,
 
-    #[serde(default)]
-    pub supported_features: Vec<String>,
-
-    #[serde(default)]
-    pub mandatory_features: Vec<String>,
-
-    #[serde(default = "BuildMachineSpec::default_max_jobs")]
-    pub max_jobs: u32,
-
-    #[serde(default = "BuildMachineSpec::default_cpu_count")]
-    pub cpu_count: u32,
-
-    #[serde(default = "BuildMachineSpec::default_bogomips")]
-    pub bogomips: f32,
-
-    #[serde(default = "BuildMachineSpec::default_total_mem")]
-    pub total_mem: u64,
-
-    #[serde(default = "BuildMachineSpec::default_speed_factor")]
-    pub speed_factor: f32,
-
-    #[serde(default = "BuildMachineSpec::default_ping_interval")]
-    pub ping_interval: u64,
-
-    #[serde(default = "BuildMachineSpec::default_store_dir")]
-    pub store_dir: String,
-
-    #[serde(default = "BuildMachineSpec::default_avail_threshold")]
-    pub build_dir_avail_threshold: f32,
-
-    #[serde(default = "BuildMachineSpec::default_avail_threshold")]
-    pub store_avail_threshold: f32,
-
-    #[serde(default = "BuildMachineSpec::default_load1_threshold")]
-    pub load1_threshold: f32,
-
-    #[serde(default = "BuildMachineSpec::default_cpu_psi_threshold")]
-    pub cpu_psi_threshold: f32,
-
-    #[serde(default = "BuildMachineSpec::default_mem_psi_threshold")]
-    pub mem_psi_threshold: f32,
-
-    #[serde(default)]
-    pub io_psi_threshold: Option<f32>,
-
-    #[serde(default = "BuildMachineSpec::default_use_substitutes")]
-    pub use_substitutes: bool,
-
-    #[serde(default)]
-    pub substituters: Vec<String>,
-
-    #[serde(default = "BuildMachineSpec::default_cgroups")]
-    pub cgroups: bool,
-
-    #[serde(default = "BuildMachineSpec::default_nix_version")]
-    pub nix_version: String,
+    /// Additional `runner.v1.JoinMessage` fields (camelCase, validated against Hydra's `.proto`)
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl BuildMachineSpec {
-    fn default_max_jobs() -> u32 {
-        4
-    }
-
-    fn default_cpu_count() -> u32 {
-        4
-    }
-
-    fn default_bogomips() -> f32 {
-        1000.0
-    }
-
-    fn default_total_mem() -> u64 {
-        8 * 1024 * 1024 * 1024
-    }
-
-    fn default_speed_factor() -> f32 {
-        1.0
-    }
-
-    fn default_ping_interval() -> u64 {
-        10
-    }
-
-    fn default_store_dir() -> String {
-        "/nix/store".to_string()
-    }
-
-    fn default_avail_threshold() -> f32 {
-        10.0
-    }
-
-    fn default_load1_threshold() -> f32 {
-        8.0
-    }
-
-    fn default_cpu_psi_threshold() -> f32 {
-        75.0
-    }
-
-    fn default_mem_psi_threshold() -> f32 {
-        80.0
-    }
-
-    fn default_use_substitutes() -> bool {
-        true
-    }
-
-    fn default_cgroups() -> bool {
-        true
-    }
-
-    fn default_nix_version() -> String {
-        "nix (hydra-sentinel)".to_string()
-    }
-
-    pub fn system_strings(&self) -> Vec<String> {
-        self.systems.iter().map(ToString::to_string).collect()
+    pub fn to_join_message(&self, machine_id: Uuid) -> anyhow::Result<JoinMessage> {
+        let mut join: JoinMessage =
+            serde_json::from_value(serde_json::Value::Object(self.extra.clone())).with_context(
+                || {
+                    format!(
+                        "invalid JoinMessage field override for build machine '{}'",
+                        self.host_name
+                    )
+                },
+            )?;
+        join.machine_id = machine_id.to_string();
+        join.hostname = self.host_name.clone();
+        join.systems = self.systems.iter().map(ToString::to_string).collect();
+        // A machine with max_jobs == 0 can never receive a build from hydra-queue-runner
+        if join.max_jobs == 0 {
+            join.max_jobs = 1;
+        }
+        Ok(join)
     }
 }
 
@@ -167,5 +77,60 @@ impl BuildMachine {
         self.all_specs()
             .flat_map(|s| s.systems.iter().copied())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_message_applies_extra_proto_fields() {
+        let machine: BuildMachine = serde_json::from_value(serde_json::json!({
+            "hostName": "enceladus",
+            "systems": ["aarch64-darwin"],
+            "macAddress": "60:3e:5f:4e:4e:bc",
+            "maxJobs": 12,
+            "speedFactor": 2.5,
+            "supportedFeatures": ["apple-virt", "big-parallel"],
+            "vms": [
+                {
+                    "hostName": "enceladus-linux-vm",
+                    "systems": ["aarch64-linux"],
+                    "maxJobs": 8,
+                    "cpuCount": 8
+                }
+            ]
+        }))
+        .unwrap();
+
+        let id = Uuid::new_v4();
+        let join = machine.spec.to_join_message(id).unwrap();
+        assert_eq!(join.machine_id, id.to_string());
+        assert_eq!(join.hostname, "enceladus");
+        assert_eq!(join.systems, vec!["aarch64-darwin"]);
+        assert_eq!(join.max_jobs, 12);
+        assert_eq!(join.speed_factor, 2.5);
+        assert_eq!(join.supported_features, vec!["apple-virt", "big-parallel"]);
+        // Unspecified fields use prost's proto3 JoinMessage::default()
+        assert_eq!(join.cpu_count, 0);
+        assert!(!join.use_substitutes);
+
+        let vm_join = machine.vms[0].to_join_message(id).unwrap();
+        assert_eq!(vm_join.hostname, "enceladus-linux-vm");
+        assert_eq!(vm_join.max_jobs, 8);
+        assert_eq!(vm_join.cpu_count, 8);
+    }
+
+    #[test]
+    fn join_message_rejects_unknown_extra_fields() {
+        let spec: BuildMachineSpec = serde_json::from_value(serde_json::json!({
+            "hostName": "enceladus",
+            "systems": ["aarch64-darwin"],
+            "notARealProtoField": 42
+        }))
+        .unwrap();
+
+        assert!(spec.to_join_message(Uuid::new_v4()).is_err());
     }
 }

@@ -43,6 +43,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tonic_prost_build::configure()
         .build_client(true)
         .build_server(true)
+        .type_attribute(
+            ".runner.v1.JoinMessage",
+            "#[derive(serde::Deserialize)] #[serde(default, rename_all = \"camelCase\", deny_unknown_fields)]",
+        )
         .compile_protos(
             &[
                 store_proto,
