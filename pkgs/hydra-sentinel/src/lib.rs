@@ -1,55 +1,18 @@
+pub mod builder;
+pub mod config;
+pub mod grpc;
+pub mod proto;
+pub mod wake;
+
 use figment::{
     Figment,
     providers::{Env, Format, Json, Toml},
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::collections::BTreeSet;
+use grpc::ConnectionState;
+use serde::de::DeserializeOwned;
 use tokio::signal;
+use tokio::sync::watch;
 use tracing_subscriber::{EnvFilter, prelude::*, util::SubscriberInitExt};
-
-/// Messages sent from hydra-sentinel-server to hydra-sentinel-client over WebSocket.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum ServerMessage {
-    /// Set of hostnames (this machine and/or its hosted VMs) that currently have
-    /// pending or active builds in Hydra. Empty means idle.
-    Wanted(BTreeSet<String>),
-}
-
-impl<'m> TryFrom<&'m str> for ServerMessage {
-    type Error = serde_json::Error;
-
-    fn try_from(msg: &'m str) -> Result<Self, Self::Error> {
-        serde_json::from_str(msg)
-    }
-}
-
-impl From<ServerMessage> for String {
-    fn from(val: ServerMessage) -> Self {
-        serde_json::to_string(&val).expect("to be serializable")
-    }
-}
-
-/// Messages sent from hydra-sentinel-client to hydra-sentinel-server over WebSocket.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-pub enum ClientMessage {
-    /// Whether this client is enabled to accept builds.
-    /// When false, the server unregisters this machine (and its VMs) from Hydra.
-    Enabled(bool),
-}
-
-impl<'m> TryFrom<&'m str> for ClientMessage {
-    type Error = serde_json::Error;
-
-    fn try_from(msg: &'m str) -> Result<Self, Self::Error> {
-        serde_json::from_str(msg)
-    }
-}
-
-impl From<ClientMessage> for String {
-    fn from(val: ClientMessage) -> Self {
-        serde_json::to_string(&val).expect("to be serializable")
-    }
-}
 
 pub fn init<C>(default_directive: &str) -> anyhow::Result<C>
 where
@@ -108,5 +71,45 @@ pub async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+}
+
+pub async fn run_keepawake(
+    mut enabled_rx: watch::Receiver<bool>,
+    mut connection_state_rx: watch::Receiver<ConnectionState>,
+) {
+    let mut awake_handle = None;
+    loop {
+        let keep_awake = *enabled_rx.borrow_and_update()
+            && matches!(
+                *connection_state_rx.borrow_and_update(),
+                ConnectionState::Connected { keep_awake: true }
+            );
+
+        if keep_awake != awake_handle.is_some() {
+            if keep_awake {
+                tracing::info!("Active build detected; acquiring keep-awake");
+                match keepawake::Builder::default()
+                    .display(false)
+                    .idle(true)
+                    .sleep(true)
+                    .reason("Build queued")
+                    .app_name("Nix Hydra Builder")
+                    .app_reverse_domain("net.nregner.hydra-util")
+                    .create()
+                {
+                    Ok(handle) => awake_handle = Some(handle),
+                    Err(err) => tracing::warn!(?err, "Failed to acquire keep-awake"),
+                }
+            } else {
+                tracing::info!("Builds idle; releasing keep-awake");
+                awake_handle = None;
+            }
+        }
+
+        tokio::select! {
+            r = enabled_rx.changed() => { if r.is_err() { break; } }
+            r = connection_state_rx.changed() => { if r.is_err() { break; } }
+        }
     }
 }

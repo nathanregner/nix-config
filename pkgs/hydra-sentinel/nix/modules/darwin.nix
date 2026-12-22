@@ -6,13 +6,12 @@
 }:
 let
   json = pkgs.formats.json { };
-  cfg = config.services.hydra-sentinel-client;
+  cfg = config.services.hydra-sentinel;
 in
 {
-  options.services.hydra-sentinel-client =
+  options.services.hydra-sentinel =
     import ./options.nix {
       inherit
-        config
         pkgs
         lib
         cfg
@@ -23,21 +22,21 @@ in
         type = lib.types.nullOr lib.types.path;
         # TODO: write somewhere sane
         # https://github.com/LnL7/nix-darwin/issues/460
-        default = "/tmp/hydra-sentinel-client.log";
+        default = "/tmp/hydra-sentinel.log";
       };
     };
 
   config = lib.mkIf cfg.enable (
     let
-      user = config.users.users._hydra-sentinel-client;
+      user = config.users.users._hydra-sentinel;
       configFile = json.generate "config.json" (
         lib.filterAttrsRecursive (_: v: v != null) cfg.settings
       );
     in
     {
       users = lib.mkIf cfg.headless {
-        users._hydra-sentinel-client = {
-          description = "Hydra Sentinel client service user";
+        users._hydra-sentinel = {
+          description = "Hydra Sentinel service user";
           uid = 3002;
         };
         knownUsers = [ user.name ];
@@ -51,9 +50,9 @@ in
         chmod 0644 '${cfg.logFile}'
       '';
 
-      launchd.daemons.hydra-sentinel-client = lib.mkIf cfg.headless {
+      launchd.daemons.hydra-sentinel = lib.mkIf cfg.headless {
         script = ''
-          "${cfg.package}/bin/hydra-sentinel-client" ${toString configFile}
+          "${cfg.package}/bin/hydra-sentinel" ${toString configFile}
         '';
         serviceConfig = {
           UserName = user.name;
@@ -64,9 +63,9 @@ in
         };
       };
 
-      launchd.user.agents.hydra-sentinel-client = lib.mkIf (!cfg.headless) {
+      launchd.user.agents.hydra-sentinel = lib.mkIf (!cfg.headless) {
         script = ''
-          "${cfg.package}/bin/hydra-sentinel-client" ${toString configFile}
+          "${cfg.package}/bin/hydra-sentinel" ${toString configFile}
         '';
         serviceConfig = {
           KeepAlive = true;

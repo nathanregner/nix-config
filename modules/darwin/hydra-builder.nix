@@ -12,10 +12,11 @@ let
   builderConfigFile = tomlFormat.generate "builder.toml" (
     lib.filterAttrsRecursive (_: v: v != null) builderCfg.settings
   );
+  proxyPort = 50052;
 in
 {
   imports = [
-    ../../pkgs/hydra-sentinel/nix/modules/client/darwin.nix
+    ../../pkgs/hydra-sentinel/nix/modules/darwin.nix
     inputs.hydra.darwinModules.builder
   ];
 
@@ -25,13 +26,14 @@ in
 
   config = lib.mkMerge [
     {
-      services.hydra-queue-builder-dev.queueRunnerAddr = lib.mkDefault "http://sagittarius:${toString self.globals.services.hydra.grpcPort}";
+      services.hydra-queue-builder-dev.queueRunnerAddr = lib.mkDefault "http://127.0.0.1:${toString proxyPort}";
     }
     (lib.mkIf config.local.services.hydra-builder.enable {
-      services.hydra-sentinel-client = {
+      services.hydra-sentinel = {
         enable = true;
         settings = {
-          serverAddr = "sagittarius:3002";
+          queueRunnerAddr = "http://sagittarius:${toString self.globals.services.hydra.grpcPort}";
+          listenAddr = lib.mkDefault "127.0.0.1:${toString proxyPort}";
           builder = {
             command = "${builderCfg.package}/bin/hydra-builder";
             args = [

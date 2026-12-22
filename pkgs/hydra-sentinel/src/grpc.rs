@@ -1,5 +1,4 @@
-use crate::hydra::store::Store;
-use crate::model::{BuildMachine, BuildMachineSpec};
+use crate::config::{Config, VmConfig};
 use crate::proto::{
     AbortMessage, AddToStoreRequest, BuildMessage, BuildResultInfo, BuildResultState,
     BuilderRequest, ConfigUpdate, Empty, HasPathResponse, JoinResponse, LogChunk,
@@ -17,14 +16,14 @@ use backon::{ExponentialBuilder, Retryable};
 use futures_util::Stream;
 use ipnet::IpNet;
 use parking_lot::Mutex;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, UnixListener};
-use tokio::sync::{Notify, RwLock, mpsc, oneshot};
+use tokio::sync::{Notify, RwLock, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream, UnixListenerStream};
@@ -42,6 +41,129 @@ const RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 
 type OpenTunnelStream = Pin<Box<dyn Stream<Item = Result<RunnerRequest, Status>> + Send>>;
 type FetchPathsStream = Pin<Box<dyn Stream<Item = Result<AddToStoreRequest, Status>> + Send>>;
+
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+pub enum ConnectionState {
+    Connected { keep_awake: bool },
+    Disconnected,
+}
+
+#[derive(Default)]
+struct ProxyStateInner {
+    connected_slots: HashSet<String>,
+    connected_passthrough: HashSet<u64>,
+    slot_builds: HashMap<String, usize>,
+    passthrough_builds: HashMap<u64, HashSet<String>>,
+}
+
+pub struct ProxyState {
+    inner: Mutex<ProxyStateInner>,
+    connection_state_tx: watch::Sender<ConnectionState>,
+    wanted_vms_tx: watch::Sender<BTreeSet<String>>,
+}
+
+impl ProxyState {
+    pub fn new(
+        connection_state_tx: watch::Sender<ConnectionState>,
+        wanted_vms_tx: watch::Sender<BTreeSet<String>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(ProxyStateInner::default()),
+            connection_state_tx,
+            wanted_vms_tx,
+        })
+    }
+
+    fn publish(&self, inner: &ProxyStateInner) {
+        let wanted: BTreeSet<String> = inner
+            .slot_builds
+            .iter()
+            .filter_map(|(host, &count)| (count > 0).then(|| host.clone()))
+            .collect();
+
+        let keep_awake =
+            !wanted.is_empty() || inner.passthrough_builds.values().any(|s| !s.is_empty());
+        let connected =
+            !inner.connected_slots.is_empty() || !inner.connected_passthrough.is_empty();
+
+        let conn_state = if connected {
+            ConnectionState::Connected { keep_awake }
+        } else {
+            ConnectionState::Disconnected
+        };
+
+        self.wanted_vms_tx.send_if_modified(|cur| {
+            if *cur == wanted {
+                false
+            } else {
+                *cur = wanted;
+                true
+            }
+        });
+        self.connection_state_tx.send_if_modified(|cur| {
+            if *cur == conn_state {
+                false
+            } else {
+                *cur = conn_state;
+                true
+            }
+        });
+    }
+
+    fn set_slot_connected(&self, host: &str, connected: bool) {
+        let mut inner = self.inner.lock();
+        if connected {
+            inner.connected_slots.insert(host.to_string());
+        } else {
+            inner.connected_slots.remove(host);
+        }
+        self.publish(&inner);
+    }
+
+    fn set_slot_build_count(&self, host: &str, count: usize) {
+        let mut inner = self.inner.lock();
+        if count == 0 {
+            inner.slot_builds.remove(host);
+        } else {
+            inner.slot_builds.insert(host.to_string(), count);
+        }
+        self.publish(&inner);
+    }
+
+    fn set_passthrough_connected(&self, session_id: u64) {
+        let mut inner = self.inner.lock();
+        inner.connected_passthrough.insert(session_id);
+        self.publish(&inner);
+    }
+
+    fn add_passthrough_build(&self, session_id: u64, build_id: String) {
+        let mut inner = self.inner.lock();
+        inner
+            .passthrough_builds
+            .entry(session_id)
+            .or_default()
+            .insert(build_id);
+        self.publish(&inner);
+    }
+
+    fn remove_passthrough_build(&self, session_id: u64, build_id: &str) {
+        let mut inner = self.inner.lock();
+        if let Some(builds) = inner.passthrough_builds.get_mut(&session_id) {
+            builds.remove(build_id);
+            if builds.is_empty() {
+                inner.passthrough_builds.remove(&session_id);
+            }
+        }
+        self.publish(&inner);
+    }
+
+    fn remove_passthrough(&self, session_id: u64) {
+        let mut inner = self.inner.lock();
+        inner.connected_passthrough.remove(&session_id);
+        inner.passthrough_builds.remove(&session_id);
+        self.publish(&inner);
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum UpstreamAuthInterceptor {
@@ -87,20 +209,20 @@ struct SlotInner {
     boot_timer: Option<AbortHandle>,
 }
 
-pub struct MachineSlot {
-    spec: BuildMachineSpec,
+struct MachineSlot {
+    vm: VmConfig,
     boot_timeout: Duration,
-    store: Arc<Store>,
+    state: Arc<ProxyState>,
     upstream_ready: Notify,
     inner: Mutex<SlotInner>,
 }
 
 impl MachineSlot {
-    fn new(spec: BuildMachineSpec, boot_timeout: Duration, store: Arc<Store>) -> Arc<Self> {
+    fn new(vm: VmConfig, boot_timeout: Duration, state: Arc<ProxyState>) -> Arc<Self> {
         Arc::new(Self {
-            spec,
+            vm,
             boot_timeout,
-            store,
+            state,
             upstream_ready: Notify::new(),
             inner: Mutex::new(SlotInner {
                 next_session_id: 1,
@@ -189,12 +311,13 @@ impl MachineSlot {
         // Dropping guest closes its OpenTunnel stream so the builder aborts active builds cleanly.
         inner.guest = None;
         drop(inner);
-        self.store.set_machine_wanted(&self.spec.host_name, false);
+        self.state.set_slot_connected(&self.vm.host_name, false);
+        self.state.set_slot_build_count(&self.vm.host_name, 0);
     }
 
     fn on_upstream_build(self: &Arc<Self>, msg: BuildMessage) {
         let build_id = msg.build_id.clone();
-        let (send_connecting, arm_boot_timer) = {
+        let (send_connecting, arm_boot_timer, count) = {
             let mut inner = self.inner.lock();
 
             if let Some(guest) = inner.guest.as_ref() {
@@ -204,21 +327,22 @@ impl MachineSlot {
                 match guest.outbound_tx.try_send(Ok(req)) {
                     Ok(()) => {
                         tracing::info!(
-                            host = %self.spec.host_name,
+                            vm = %self.vm.host_name,
                             %build_id,
-                            "Forwarded build directly to connected builder"
+                            "Forwarded build directly to connected VM builder"
                         );
                         inner.active_builds.insert(build_id);
+                        let count = inner.pending_builds.len() + inner.active_builds.len();
                         drop(inner);
-                        self.store.set_machine_wanted(&self.spec.host_name, true);
+                        self.state.set_slot_build_count(&self.vm.host_name, count);
                         return;
                     }
                     Err(err) => {
                         tracing::warn!(
-                            host = %self.spec.host_name,
+                            vm = %self.vm.host_name,
                             %build_id,
                             ?err,
-                            "Builder tunnel send failed; falling back to wake/buffer"
+                            "VM builder tunnel send failed; falling back to wake/buffer"
                         );
                         inner.guest = None;
                     }
@@ -226,15 +350,16 @@ impl MachineSlot {
             }
 
             tracing::info!(
-                host = %self.spec.host_name,
+                vm = %self.vm.host_name,
                 %build_id,
-                "Builder offline; buffering build and requesting wake"
+                "VM builder offline; buffering build and requesting wake"
             );
             inner.pending_builds.insert(build_id.clone(), msg);
-            (inner.upstream.clone(), inner.boot_timer.is_none())
+            let count = inner.pending_builds.len() + inner.active_builds.len();
+            (inner.upstream.clone(), inner.boot_timer.is_none(), count)
         };
 
-        self.store.set_machine_wanted(&self.spec.host_name, true);
+        self.state.set_slot_build_count(&self.vm.host_name, count);
 
         if let Some(upstream) = send_connecting {
             tokio::spawn(async move {
@@ -275,33 +400,33 @@ impl MachineSlot {
 
     fn on_upstream_abort(&self, msg: AbortMessage) {
         let build_id = msg.build_id.clone();
-        let (wanted, forward_tx) = {
+        let (count, forward_tx) = {
             let mut inner = self.inner.lock();
             if inner.pending_builds.remove(&build_id).is_some() {
                 tracing::info!(
-                    host = %self.spec.host_name,
+                    vm = %self.vm.host_name,
                     %build_id,
-                    "Aborted pending build before builder connected"
+                    "Aborted pending build before VM builder connected"
                 );
                 if inner.pending_builds.is_empty() {
                     if let Some(handle) = inner.boot_timer.take() {
                         handle.abort();
                     }
                 }
-                let wanted = !inner.pending_builds.is_empty() || !inner.active_builds.is_empty();
-                (wanted, None)
+                let count = inner.pending_builds.len() + inner.active_builds.len();
+                (count, None)
             } else {
                 inner.active_builds.remove(&build_id);
-                let wanted = !inner.pending_builds.is_empty() || !inner.active_builds.is_empty();
+                let count = inner.pending_builds.len() + inner.active_builds.len();
                 let tx = inner.guest.as_ref().map(|g| g.outbound_tx.clone());
-                (wanted, tx)
+                (count, tx)
             }
         };
 
-        self.store.set_machine_wanted(&self.spec.host_name, wanted);
+        self.state.set_slot_build_count(&self.vm.host_name, count);
 
         if let Some(tx) = forward_tx {
-            tracing::info!(host = %self.spec.host_name, %build_id, "Forwarding abort to builder");
+            tracing::info!(vm = %self.vm.host_name, %build_id, "Forwarding abort to VM builder");
             let _ = tx.try_send(Ok(RunnerRequest {
                 message: Some(runner_request::Message::Abort(msg)),
             }));
@@ -312,7 +437,7 @@ impl MachineSlot {
         &self,
         outbound_tx: mpsc::Sender<Result<RunnerRequest, Status>>,
     ) -> (u64, u32, Vec<BuildMessage>) {
-        let (session_id, max_downloads, pending, wanted) = {
+        let (session_id, max_downloads, pending, count) = {
             let mut inner = self.inner.lock();
             let session_id = inner.next_session_id;
             inner.next_session_id += 1;
@@ -336,16 +461,16 @@ impl MachineSlot {
                 .upstream
                 .as_ref()
                 .map_or(5, |u| u.max_concurrent_downloads.load(Ordering::Relaxed));
-            let wanted = !inner.pending_builds.is_empty() || !inner.active_builds.is_empty();
-            (session_id, max_downloads, pending, wanted)
+            let count = inner.pending_builds.len() + inner.active_builds.len();
+            (session_id, max_downloads, pending, count)
         };
 
-        self.store.set_machine_wanted(&self.spec.host_name, wanted);
+        self.state.set_slot_build_count(&self.vm.host_name, count);
         tracing::info!(
-            host = %self.spec.host_name,
+            vm = %self.vm.host_name,
             session_id,
             replayed_builds = pending.len(),
-            "Builder connected to proxy slot"
+            "VM builder connected to proxy slot"
         );
         (session_id, max_downloads, pending)
     }
@@ -360,7 +485,7 @@ impl MachineSlot {
     }
 
     fn on_guest_disconnected(&self, session_id: u64) {
-        let (orphaned, upstream, wanted) = {
+        let (orphaned, upstream, count) = {
             let mut inner = self.inner.lock();
             if !inner
                 .guest
@@ -371,26 +496,26 @@ impl MachineSlot {
             }
             inner.guest = None;
             let orphaned: Vec<String> = inner.active_builds.drain().collect();
-            let wanted = !inner.pending_builds.is_empty();
-            (orphaned, inner.upstream.clone(), wanted)
+            let count = inner.pending_builds.len();
+            (orphaned, inner.upstream.clone(), count)
         };
 
-        self.store.set_machine_wanted(&self.spec.host_name, wanted);
+        self.state.set_slot_build_count(&self.vm.host_name, count);
 
         if orphaned.is_empty() {
             tracing::info!(
-                host = %self.spec.host_name,
+                vm = %self.vm.host_name,
                 session_id,
-                "Builder disconnected cleanly (idle)"
+                "VM builder disconnected cleanly (idle)"
             );
             return;
         }
 
         tracing::warn!(
-            host = %self.spec.host_name,
+            vm = %self.vm.host_name,
             session_id,
             orphaned_count = orphaned.len(),
-            "Builder disconnected unexpectedly with active builds; reporting transient failure"
+            "VM builder disconnected unexpectedly with active builds; reporting transient failure"
         );
 
         if let Some(upstream) = upstream {
@@ -398,7 +523,7 @@ impl MachineSlot {
                 report_transient_failures(
                     upstream,
                     orphaned,
-                    "Builder disconnected unexpectedly during build",
+                    "VM builder disconnected unexpectedly during build",
                 )
                 .await;
             });
@@ -406,13 +531,13 @@ impl MachineSlot {
     }
 
     fn on_build_completed(&self, build_id: &str) {
-        let wanted = {
+        let count = {
             let mut inner = self.inner.lock();
             inner.pending_builds.remove(build_id);
             inner.active_builds.remove(build_id);
-            !inner.pending_builds.is_empty() || !inner.active_builds.is_empty()
+            inner.pending_builds.len() + inner.active_builds.len()
         };
-        self.store.set_machine_wanted(&self.spec.host_name, wanted);
+        self.state.set_slot_build_count(&self.vm.host_name, count);
     }
 
     fn build_upstream_ping(&self, upstream_machine_id: Uuid) -> PingMessage {
@@ -438,29 +563,33 @@ impl MachineSlot {
     }
 
     async fn on_boot_timeout(&self) {
-        let (timed_out, upstream, wanted) = {
+        let (timed_out, upstream, count) = {
             let mut inner = self.inner.lock();
             inner.boot_timer = None;
             if inner.guest.is_some() || inner.pending_builds.is_empty() {
                 return;
             }
             let timed_out: Vec<String> = inner.pending_builds.drain().map(|(id, _)| id).collect();
-            let wanted = !inner.active_builds.is_empty();
-            (timed_out, inner.upstream.clone(), wanted)
+            let count = inner.active_builds.len();
+            (timed_out, inner.upstream.clone(), count)
         };
 
-        self.store.set_machine_wanted(&self.spec.host_name, wanted);
+        self.state.set_slot_build_count(&self.vm.host_name, count);
 
         tracing::error!(
-            host = %self.spec.host_name,
+            vm = %self.vm.host_name,
             count = timed_out.len(),
             boot_timeout = ?self.boot_timeout,
-            "Timed out waiting for builder to connect; failing buffered builds as transient"
+            "Timed out waiting for VM builder to connect; failing buffered builds as transient"
         );
 
         if let Some(upstream) = upstream {
-            report_transient_failures(upstream, timed_out, "Timed out waiting for builder to wake")
-                .await;
+            report_transient_failures(
+                upstream,
+                timed_out,
+                "Timed out waiting for VM builder to wake",
+            )
+            .await;
         }
     }
 }
@@ -556,23 +685,16 @@ async fn connect_upstream(
 enum GuestRoute {
     Managed(Arc<MachineSlot>),
     PassThrough {
+        session_id: u64,
         upstream_machine_id: String,
         client: UpstreamClient,
     },
 }
 
-pub struct GrpcProxyConfig {
-    pub upstream_addr: String,
-    pub allowed_ips: Vec<IpNet>,
-    pub boot_timeout: Duration,
-    pub upstream_authorization_file: Option<PathBuf>,
-    pub downstream_authorization_file: Option<PathBuf>,
-    pub build_machines: Vec<BuildMachine>,
-}
-
 #[derive(Clone)]
 pub struct GrpcProxy {
-    store: Arc<Store>,
+    state: Arc<ProxyState>,
+    enabled_rx: watch::Receiver<bool>,
     upstream_addr: String,
     upstream_auth_file: Option<PathBuf>,
     expected_downstream_auth: Option<String>,
@@ -580,10 +702,15 @@ pub struct GrpcProxy {
     slots: Arc<HashMap<String, Arc<MachineSlot>>>,
     guest_routing: Arc<Mutex<HashMap<String, GuestRoute>>>,
     shared_client: Arc<RwLock<Option<UpstreamClient>>>,
+    next_passthrough_id: Arc<AtomicU64>,
 }
 
 impl GrpcProxy {
-    pub async fn new(config: GrpcProxyConfig, store: Arc<Store>) -> anyhow::Result<Self> {
+    pub async fn new(
+        config: &Config,
+        state: Arc<ProxyState>,
+        enabled_rx: watch::Receiver<bool>,
+    ) -> anyhow::Result<Self> {
         let expected_downstream_auth = if let Some(path) = &config.downstream_authorization_file {
             let token = tokio::fs::read_to_string(path)
                 .await
@@ -594,30 +721,31 @@ impl GrpcProxy {
         };
 
         let mut slots = HashMap::new();
-        for machine in &config.build_machines {
-            for spec in machine.all_specs() {
-                // Validate extra JoinMessage overrides upfront against Hydra's proto schema
-                let _ = spec.to_join_message(Uuid::nil())?;
-                slots.insert(
-                    spec.host_name.clone(),
-                    MachineSlot::new(spec.clone(), config.boot_timeout, Arc::clone(&store)),
-                );
-            }
+        for vm in &config.vms {
+            // Validate JoinMessage overrides upfront against Hydra's proto schema
+            let _ = vm.to_join_message(Uuid::nil())?;
+            let boot_timeout = vm.effective_boot_timeout(config.boot_timeout);
+            slots.insert(
+                vm.host_name.clone(),
+                MachineSlot::new(vm.clone(), boot_timeout, Arc::clone(&state)),
+            );
         }
 
         Ok(Self {
-            store,
-            upstream_addr: config.upstream_addr,
-            upstream_auth_file: config.upstream_authorization_file,
+            state,
+            enabled_rx,
+            upstream_addr: config.queue_runner_addr.clone(),
+            upstream_auth_file: config.upstream_authorization_file.clone(),
             expected_downstream_auth,
-            allowed_ips: config.allowed_ips,
+            allowed_ips: config.allowed_ips.clone(),
             slots: Arc::new(slots),
             guest_routing: Arc::new(Mutex::new(HashMap::new())),
             shared_client: Arc::new(RwLock::new(None)),
+            next_passthrough_id: Arc::new(AtomicU64::new(1)),
         })
     }
 
-    /// Spawns a background upstream supervisor for every configured host & VM slot.
+    /// Spawns a background upstream standby supervisor for every configured VM slot.
     pub fn spawn_supervisors(&self) -> Vec<AbortHandle> {
         self.slots
             .values()
@@ -633,27 +761,27 @@ impl GrpcProxy {
     }
 
     async fn supervise_slot(&self, slot: Arc<MachineSlot>) {
-        let host = slot.spec.host_name.clone();
-        let mut sub = self.store.subscribe();
+        let host = slot.vm.host_name.clone();
+        let mut enabled_rx = self.enabled_rx.clone();
 
         loop {
-            if !self.store.is_machine_advertised(&host) {
-                tracing::debug!(%host, "Slot not advertised; waiting");
-                if sub.changed().await.is_err() {
+            if !*enabled_rx.borrow_and_update() {
+                tracing::debug!(%host, "Disabled; VM slot standby tunnel paused");
+                if enabled_rx.changed().await.is_err() {
                     return;
                 }
                 continue;
             }
 
-            tracing::info!(%host, systems = ?slot.spec.systems, "Advertising slot to hydra-queue-runner");
+            tracing::info!(%host, systems = ?slot.vm.systems, "Advertising VM slot to hydra-queue-runner");
 
             let run_fut = self.run_slot_loop(Arc::clone(&slot));
             let wait_disabled = async {
                 loop {
-                    if !self.store.is_machine_advertised(&host) {
+                    if !*enabled_rx.borrow_and_update() {
                         return;
                     }
-                    if sub.changed().await.is_err() {
+                    if enabled_rx.changed().await.is_err() {
                         return;
                     }
                 }
@@ -662,7 +790,7 @@ impl GrpcProxy {
             tokio::select! {
                 () = run_fut => {}
                 () = wait_disabled => {
-                    tracing::info!(%host, "Slot disabled/offline; closing upstream tunnel");
+                    tracing::info!(%host, "Disabled; closing VM slot upstream tunnel");
                 }
             }
         }
@@ -675,21 +803,21 @@ impl GrpcProxy {
             .with_jitter()
             .without_max_times();
 
-        let host = slot.spec.host_name.clone();
+        let host = slot.vm.host_name.clone();
         loop {
             let slot_ref = &slot;
             let res = (|| async move { self.run_slot_once(Arc::clone(slot_ref)).await })
                 .retry(&retry)
                 .notify(|err, dur| {
-                    tracing::warn!(%host, ?err, retry_in = ?dur, "Slot upstream tunnel failed; retrying");
+                    tracing::warn!(%host, ?err, retry_in = ?dur, "VM slot upstream tunnel failed; retrying");
                 })
                 .await;
 
             if let Err(err) = res {
-                tracing::error!(%host, ?err, "Slot upstream loop failed");
+                tracing::error!(%host, ?err, "VM slot upstream loop failed");
                 tokio::time::sleep(RETRY_MIN_DELAY).await;
             } else {
-                tracing::warn!(%host, "Slot upstream tunnel ended cleanly; reconnecting");
+                tracing::warn!(%host, "VM slot upstream tunnel ended cleanly; reconnecting");
                 tokio::time::sleep(RETRY_MIN_DELAY).await;
             }
         }
@@ -704,7 +832,7 @@ impl GrpcProxy {
             .check_version(Request::new(VersionCheckRequest {
                 version: PROTO_API_VERSION.to_string(),
                 machine_id: machine_id.to_string(),
-                hostname: slot.spec.host_name.clone(),
+                hostname: slot.vm.host_name.clone(),
                 store_dir: DEFAULT_STORE_DIR.to_string(),
             }))
             .await
@@ -714,7 +842,7 @@ impl GrpcProxy {
         if !version_resp.compatible {
             bail!(
                 "incompatible protocol version for {}: sentinel={}, queue-runner={}",
-                slot.spec.host_name,
+                slot.vm.host_name,
                 PROTO_API_VERSION,
                 version_resp.server_version
             );
@@ -728,7 +856,7 @@ impl GrpcProxy {
             _cancel_tx: cancel_tx,
         };
 
-        let join_msg = slot.spec.to_join_message(machine_id)?;
+        let join_msg = slot.vm.to_join_message(machine_id)?;
         let ping_slot = Arc::clone(&slot);
 
         let outbound = async_stream::stream! {
@@ -764,11 +892,12 @@ impl GrpcProxy {
                     match msg {
                         runner_request::Message::Join(j) => {
                             tracing::info!(
-                                host = %slot.spec.host_name,
+                                vm = %slot.vm.host_name,
                                 machine_id = %j.machine_id,
                                 max_concurrent_downloads = j.max_concurrent_downloads,
-                                "Registered slot with hydra-queue-runner"
+                                "Registered VM slot with hydra-queue-runner"
                             );
+                            self.state.set_slot_connected(&slot.vm.host_name, true);
                             slot.set_max_concurrent_downloads(j.max_concurrent_downloads);
                         }
                         runner_request::Message::ConfigUpdate(c) => {
@@ -789,7 +918,7 @@ impl GrpcProxy {
                 Err(err) => {
                     consecutive_failures += 1;
                     tracing::error!(
-                        host = %slot.spec.host_name,
+                        vm = %slot.vm.host_name,
                         ?err,
                         consecutive_failures,
                         "Upstream stream delivery failed"
@@ -824,7 +953,7 @@ impl GrpcProxy {
     fn resolve_guest_upstream(
         &self,
         guest_machine_id: &str,
-    ) -> Result<(String, UpstreamClient, Option<Arc<MachineSlot>>), Status> {
+    ) -> Result<(String, UpstreamClient, GuestRoute), Status> {
         let route = self
             .guest_routing
             .lock()
@@ -832,15 +961,16 @@ impl GrpcProxy {
             .cloned()
             .ok_or_else(|| Status::not_found("Unknown builder machine_id"))?;
 
-        match route {
+        match &route {
             GuestRoute::Managed(slot) => {
                 let upstream = slot.upstream_session()?;
-                Ok((upstream.machine_id.to_string(), upstream.client, Some(slot)))
+                Ok((upstream.machine_id.to_string(), upstream.client, route))
             }
             GuestRoute::PassThrough {
                 upstream_machine_id,
                 client,
-            } => Ok((upstream_machine_id, client, None)),
+                ..
+            } => Ok((upstream_machine_id.clone(), client.clone(), route)),
         }
     }
 
@@ -918,6 +1048,26 @@ impl Drop for SlotUpstreamGuard {
     }
 }
 
+struct PassThroughGuard {
+    state: Arc<ProxyState>,
+    routing: Arc<Mutex<HashMap<String, GuestRoute>>>,
+    machine_id: String,
+    session_id: u64,
+}
+
+impl Drop for PassThroughGuard {
+    fn drop(&mut self) {
+        self.state.remove_passthrough(self.session_id);
+        let mut routing = self.routing.lock();
+        if matches!(
+            routing.get(&self.machine_id),
+            Some(GuestRoute::PassThrough { session_id, .. }) if *session_id == self.session_id
+        ) {
+            routing.remove(&self.machine_id);
+        }
+    }
+}
+
 #[tonic::async_trait]
 impl RunnerService for GrpcProxy {
     type OpenTunnelStream = OpenTunnelStream;
@@ -938,6 +1088,12 @@ impl RunnerService for GrpcProxy {
         req: Request<Streaming<BuilderRequest>>,
     ) -> Result<Response<Self::OpenTunnelStream>, Status> {
         self.authorize(&req)?;
+        if !*self.enabled_rx.borrow() {
+            return Err(Status::failed_precondition(
+                "hydra-sentinel is currently disabled",
+            ));
+        }
+
         let mut inbound = req.into_inner();
         let join = match inbound.next().await {
             Some(Ok(BuilderRequest {
@@ -950,15 +1106,8 @@ impl RunnerService for GrpcProxy {
 
         let guest_machine_id = join.machine_id.clone();
 
-        // Managed build machine / VM slot
+        // Managed lazy VM slot
         if let Some(slot) = self.slots.get(&join.hostname).cloned() {
-            if !self.store.is_machine_advertised(&join.hostname) {
-                return Err(Status::failed_precondition(format!(
-                    "Builder '{}' is currently disabled in hydra-sentinel",
-                    join.hostname
-                )));
-            }
-
             let upstream = slot.wait_for_upstream(Duration::from_secs(5)).await?;
             let (outbound_tx, outbound_rx) = mpsc::channel::<Result<RunnerRequest, Status>>(128);
 
@@ -984,10 +1133,10 @@ impl RunnerService for GrpcProxy {
 
             for build in pending_builds {
                 tracing::info!(
-                    host = %slot.spec.host_name,
+                    vm = %slot.vm.host_name,
                     session_id,
                     build_id = %build.build_id,
-                    "Replaying buffered build to newly connected builder"
+                    "Replaying buffered build to newly connected VM builder"
                 );
                 if outbound_tx
                     .send(Ok(RunnerRequest {
@@ -999,7 +1148,7 @@ impl RunnerService for GrpcProxy {
                     slot.on_guest_disconnected(session_id);
                     self.guest_routing.lock().remove(&guest_machine_id);
                     return Err(Status::aborted(
-                        "builder disconnected while replaying builds",
+                        "VM builder disconnected while replaying builds",
                     ));
                 }
             }
@@ -1026,7 +1175,7 @@ impl RunnerService for GrpcProxy {
                             }
                             Some(Ok(_)) => {}
                             Some(Err(err)) => {
-                                tracing::debug!(host = %slot.spec.host_name, session_id, ?err, "Builder tunnel stream error");
+                                tracing::debug!(vm = %slot.vm.host_name, session_id, ?err, "VM builder tunnel stream error");
                                 break;
                             }
                             None => break,
@@ -1042,13 +1191,17 @@ impl RunnerService for GrpcProxy {
             ));
         }
 
-        // Unconfigured builder: transparent direct pass-through to hydra-queue-runner
+        // Local host builder (or any unconfigured builder): transparent pass-through
+        let hostname = join.hostname.clone();
         tracing::info!(
-            hostname = %join.hostname,
+            %hostname,
             machine_id = %guest_machine_id,
-            "Proxying unmanaged builder transparently"
+            "Proxying builder transparently to hydra-queue-runner"
         );
-        let mut client = self.shared_upstream().await?;
+        let mut client = connect_upstream(&self.upstream_addr, self.upstream_auth_file.as_ref())
+            .await
+            .map_err(|e| Status::unavailable(format!("failed to connect to queue-runner: {e}")))?;
+
         let (up_tx, up_rx) = mpsc::channel::<BuilderRequest>(32);
         up_tx
             .send(BuilderRequest {
@@ -1057,32 +1210,113 @@ impl RunnerService for GrpcProxy {
             .await
             .map_err(|_| Status::internal("failed to forward JoinMessage"))?;
 
-        let upstream_stream = client
+        let mut upstream_stream = client
             .open_tunnel(ReceiverStream::new(up_rx))
             .await?
             .into_inner();
 
+        let session_id = self.next_passthrough_id.fetch_add(1, Ordering::Relaxed);
         self.guest_routing.lock().insert(
             guest_machine_id.clone(),
             GuestRoute::PassThrough {
+                session_id,
                 upstream_machine_id: guest_machine_id.clone(),
                 client,
             },
         );
 
-        let routing = Arc::clone(&self.guest_routing);
-        let routed_id = guest_machine_id.clone();
+        let (down_tx, down_rx) = mpsc::channel::<Result<RunnerRequest, Status>>(128);
+        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+
+        // Pump downstream -> upstream (closes upstream stream when disabled or guest disconnects)
+        let mut enabled_in = self.enabled_rx.clone();
+        let hostname_in = hostname.clone();
         tokio::spawn(async move {
-            while let Some(Ok(msg)) = inbound.next().await {
-                if up_tx.send(msg).await.is_err() {
+            loop {
+                if !*enabled_in.borrow_and_update() {
                     break;
                 }
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    r = enabled_in.changed() => {
+                        if r.is_err() || !*enabled_in.borrow_and_update() {
+                            break;
+                        }
+                    }
+                    msg = inbound.next() => match msg {
+                        Some(Ok(msg)) => {
+                            if up_tx.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Err(err)) => {
+                            tracing::debug!(hostname = %hostname_in, ?err, "Pass-through builder inbound error");
+                            break;
+                        }
+                        None => break,
+                    }
+                }
             }
-            routing.lock().remove(&routed_id);
+        });
+
+        // Pump upstream -> downstream while snooping active builds for keepawake + tray status
+        let state_out = Arc::clone(&self.state);
+        let routing_out = Arc::clone(&self.guest_routing);
+        let routed_id = guest_machine_id.clone();
+        let mut enabled_out = self.enabled_rx.clone();
+        tokio::spawn(async move {
+            let _stop_tx = stop_tx;
+            let _guard = PassThroughGuard {
+                state: Arc::clone(&state_out),
+                routing: routing_out,
+                machine_id: routed_id,
+                session_id,
+            };
+
+            loop {
+                if !*enabled_out.borrow_and_update() {
+                    tracing::info!(%hostname, "Disabled; closing pass-through upstream tunnel");
+                    break;
+                }
+                tokio::select! {
+                    _ = down_tx.closed() => break,
+                    r = enabled_out.changed() => {
+                        if r.is_err() || !*enabled_out.borrow_and_update() {
+                            tracing::info!(%hostname, "Disabled; closing pass-through upstream tunnel");
+                            break;
+                        }
+                    }
+                    item = upstream_stream.next() => match item {
+                        Some(Ok(req)) => {
+                            match &req.message {
+                                Some(runner_request::Message::Join(_)) => {
+                                    tracing::info!(%hostname, "Pass-through builder registered with hydra-queue-runner");
+                                    state_out.set_passthrough_connected(session_id);
+                                }
+                                Some(runner_request::Message::Build(b)) => {
+                                    state_out.add_passthrough_build(session_id, b.build_id.clone());
+                                }
+                                Some(runner_request::Message::Abort(a)) => {
+                                    state_out.remove_passthrough_build(session_id, &a.build_id);
+                                }
+                                _ => {}
+                            }
+                            if down_tx.send(Ok(req)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Err(status)) => {
+                            let _ = down_tx.send(Err(status)).await;
+                            break;
+                        }
+                        None => break,
+                    }
+                }
+            }
         });
 
         Ok(Response::new(
-            Box::pin(upstream_stream) as Self::OpenTunnelStream
+            Box::pin(ReceiverStream::new(down_rx)) as Self::OpenTunnelStream
         ))
     }
 
@@ -1169,29 +1403,40 @@ impl RunnerService for GrpcProxy {
         self.authorize(&req)?;
         let mut msg = req.into_inner();
         let build_id = msg.build_id.clone();
-        let (upstream_id, mut client, slot) = self.resolve_guest_upstream(&msg.machine_id)?;
+        let (upstream_id, mut client, route) = self.resolve_guest_upstream(&msg.machine_id)?;
         msg.machine_id = upstream_id;
 
         let res = client.complete_build(msg).await;
-        if let Some(slot) = slot {
-            match &res {
-                Ok(_) => {
-                    tracing::info!(host = %slot.spec.host_name, %build_id, "Forwarded build completion");
+        let finished = match &res {
+            Ok(_) => true,
+            Err(status)
+                if matches!(
+                    status.code(),
+                    Code::NotFound | Code::InvalidArgument | Code::FailedPrecondition
+                ) =>
+            {
+                true
+            }
+            Err(_) => false,
+        };
+
+        if finished {
+            match route {
+                GuestRoute::Managed(slot) => {
+                    tracing::info!(vm = %slot.vm.host_name, %build_id, "Forwarded VM build completion");
                     slot.on_build_completed(&build_id);
                 }
-                Err(status)
-                    if matches!(
-                        status.code(),
-                        Code::NotFound | Code::InvalidArgument | Code::FailedPrecondition
-                    ) =>
-                {
-                    tracing::warn!(host = %slot.spec.host_name, %build_id, ?status, "Upstream rejected CompleteBuild permanently");
-                    slot.on_build_completed(&build_id);
-                }
-                Err(status) => {
-                    tracing::warn!(host = %slot.spec.host_name, %build_id, ?status, "Upstream CompleteBuild failed transiently; keeping builder wanted for retry");
+                GuestRoute::PassThrough { session_id, .. } => {
+                    self.state.remove_passthrough_build(session_id, &build_id);
                 }
             }
+        } else if let GuestRoute::Managed(slot) = route {
+            tracing::warn!(
+                vm = %slot.vm.host_name,
+                %build_id,
+                err = ?res.as_ref().err(),
+                "Upstream CompleteBuild failed transiently; keeping VM wanted for retry"
+            );
         }
         res
     }

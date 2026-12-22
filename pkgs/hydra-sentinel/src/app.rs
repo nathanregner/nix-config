@@ -1,3 +1,4 @@
+use hydra_sentinel::grpc::ConnectionState;
 use tao::{
     event::Event,
     event_loop::{ControlFlow, EventLoopBuilder},
@@ -7,8 +8,6 @@ use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuEvent, MenuItem},
 };
-
-use crate::ConnectionState;
 
 #[derive(Debug)]
 pub enum UserEvent {
@@ -139,9 +138,9 @@ pub fn run(
                 enabled.send_modify(|enabled| {
                     *enabled = !*enabled;
                     if *enabled {
-                        tracing::debug!("Enabled");
+                        tracing::info!("Enabled");
                     } else {
-                        tracing::debug!("Disabled");
+                        tracing::info!("Disabled");
                     }
                 });
             }

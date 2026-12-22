@@ -13,7 +13,7 @@
 
   networking.hostName = vmBuilder.hostName;
 
-  # Dedicated vsock port used by hydra-sentinel-client on the host to wake the VM
+  # Dedicated vsock port used by hydra-sentinel on the host to wake the VM
   # and keep vzvm's idleTimeout from firing while builds are active.
   virtualisation.vz.forwardPorts = [
     {
@@ -34,7 +34,7 @@
   };
 
   systemd.services."hydra-vm-keepalive@" = {
-    description = "Echo-based keepalive connection for hydra-sentinel-client";
+    description = "Echo-based keepalive connection for hydra-sentinel";
     serviceConfig = {
       StandardInput = "socket";
       StandardOutput = "socket";
@@ -42,7 +42,7 @@
     };
   };
 
-  # Forward local gRPC endpoint to the host's hydra-sentinel-client TCP forwarder over vzvm NAT.
+  # Forward local gRPC endpoint to the host's hydra-sentinel gRPC proxy over vzvm NAT.
   systemd.services.hydra-proxy-forward = {
     description = "Forward localhost:${toString vmBuilder.proxyPort} to vzvm host over NAT gateway";
     after = [ "network-online.target" ];

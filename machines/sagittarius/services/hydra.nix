@@ -17,13 +17,11 @@
 let
   prometheusAddress = "[::1]:${toString config.services.hydra-queue-runner-dev.rest.port}";
   grpcPort = self.globals.services.hydra.grpcPort;
-  queueRunnerGrpcPort = grpcPort - 1;
 in
 {
   # upstream flake modules: the rust queue runner/evaluator and gRPC builders. not
   # nixosModules.hydra, which also includes the builder module that base already imports.
   imports = [
-    ../../../pkgs/hydra-sentinel/nix/modules/server.nix
     inputs.hydra.nixosModules.web-app
     inputs.hydra.nixosModules.evaluator
     inputs.hydra.nixosModules.queue-runner
@@ -57,10 +55,9 @@ in
 
   services.hydra-queue-runner-dev = {
     enable = true;
-    # remote builders connect through hydra-sentinel-server on `grpcPort`
     grpc = {
-      address = "[::1]";
-      port = queueRunnerGrpcPort;
+      address = "[::]";
+      port = grpcPort;
     };
     settings = {
       useSubstitutes = true;
@@ -76,7 +73,7 @@ in
 
   services.hydra-queue-builder-dev = {
     enable = true;
-    queueRunnerAddr = "http://[::1]:${toString queueRunnerGrpcPort}";
+    queueRunnerAddr = "http://[::1]:${toString grpcPort}";
     settings.maxJobs = 10;
   };
   systemd.services.hydra-queue-builder-dev.after = [ "hydra-queue-runner-dev.service" ];
@@ -131,69 +128,6 @@ in
     group = "hydra";
     mode = "0660";
   };
-
-  services.hydra-sentinel-server = {
-    enable = true;
-    listenHost = "0.0.0.0";
-    listenPort = 3002;
-    settings = {
-      grpcListenAddr = "[::]:${toString grpcPort}";
-      queueRunnerAddr = "http://[::1]:${toString queueRunnerGrpcPort}";
-      allowedIps = [
-        "127.0.0.0/8"
-        "::1/128"
-        "192.168.0.0/16"
-        "100.0.0.0/8"
-      ];
-      buildMachines = [
-        {
-          hostName = "enceladus";
-          systems = [ "aarch64-darwin" ];
-          maxJobs = 12;
-          cpuCount = 12;
-          supportedFeatures = [
-            "apple-virt"
-            "benchmark"
-            "big-parallel"
-            "nixos-test"
-          ];
-          macAddress = "60:3e:5f:4e:4e:bc";
-          vms = [
-            {
-              hostName = "enceladus-linux-vm";
-              systems = [ "aarch64-linux" ];
-              maxJobs = 8;
-              cpuCount = 8;
-              supportedFeatures = [
-                "benchmark"
-                "big-parallel"
-                "gccarch-armv8-a"
-                "kvm"
-                "nixos-test"
-              ];
-            }
-          ];
-        }
-        {
-          hostName = "iapetus";
-          systems = [
-            "x86_64-linux"
-            "i686-linux"
-          ];
-          maxJobs = 12;
-          speedFactor = 2;
-          supportedFeatures = [
-            "benchmark"
-            "big-parallel"
-            "kvm"
-            "nixos-test"
-          ];
-          # macAddress = "00:d8:61:a3:ea:8c";
-        }
-      ];
-    };
-  };
-  systemd.services.hydra-sentinel-server.after = [ "hydra-queue-runner-dev.service" ];
 
   nix.extraOptions =
     let

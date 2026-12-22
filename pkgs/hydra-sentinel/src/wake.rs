@@ -1,22 +1,24 @@
-use crate::config::VmConfig;
+use crate::config::{VmConfig, WakeTarget};
 use std::collections::BTreeSet;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::watch;
 
 const PROBE_BYTE: [u8; 1] = [b'\n'];
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const STEADY_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Holds a persistent echo-keepalive TCP connection to `vm.wake_addr` (forwarded by vzvm
+/// Holds a persistent echo-keepalive connection to `vm.wake_addr` (forwarded by vzvm
 /// to the guest's vsock keepalive listener) whenever `enabled == true` and `wanted`
 /// contains `vm.host_name`.
 pub async fn run(
     vm: VmConfig,
+    default_boot_timeout: Duration,
     mut enabled_rx: watch::Receiver<bool>,
     mut wanted_rx: watch::Receiver<BTreeSet<String>>,
 ) {
+    let boot_timeout = vm.effective_boot_timeout(default_boot_timeout);
     loop {
         if !is_wanted(&vm.host_name, &mut enabled_rx, &mut wanted_rx) {
             tokio::select! {
@@ -29,15 +31,15 @@ pub async fn run(
         tracing::info!(
             vm = %vm.host_name,
             wake_addr = %vm.wake_addr,
-            "Waking VM via keepalive TCP socket"
+            "Waking VM via keepalive socket"
         );
 
-        hold_while_wanted(&vm, &mut enabled_rx, &mut wanted_rx).await;
+        hold_while_wanted(&vm, boot_timeout, &mut enabled_rx, &mut wanted_rx).await;
 
         tracing::info!(
             vm = %vm.host_name,
             wake_addr = %vm.wake_addr,
-            "Released VM keepalive TCP socket"
+            "Released VM keepalive socket"
         );
     }
 }
@@ -52,6 +54,7 @@ fn is_wanted(
 
 async fn hold_while_wanted(
     vm: &VmConfig,
+    boot_timeout: Duration,
     enabled_rx: &mut watch::Receiver<bool>,
     wanted_rx: &mut watch::Receiver<BTreeSet<String>>,
 ) {
@@ -60,32 +63,62 @@ async fn hold_while_wanted(
             return;
         }
 
-        let stream = tokio::select! {
-            res = TcpStream::connect(vm.wake_addr) => match res {
-                Ok(stream) => stream,
-                Err(err) => {
-                    tracing::warn!(
-                        ?err,
-                        vm = %vm.host_name,
-                        wake_addr = %vm.wake_addr,
-                        "Failed to connect to VM wake socket, retrying"
-                    );
-                    if !sleep_while_wanted(RECONNECT_DELAY, vm, enabled_rx, wanted_rx).await {
-                        return;
+        let still_wanted = match &vm.wake_addr {
+            WakeTarget::Tcp(addr) => {
+                let stream = tokio::select! {
+                    res = TcpStream::connect(addr) => match res {
+                        Ok(stream) => stream,
+                        Err(err) => {
+                            tracing::warn!(
+                                ?err,
+                                vm = %vm.host_name,
+                                wake_addr = %vm.wake_addr,
+                                "Failed to connect to VM wake socket, retrying"
+                            );
+                            if !sleep_while_wanted(RECONNECT_DELAY, vm, enabled_rx, wanted_rx).await {
+                                return;
+                            }
+                            continue;
+                        }
+                    },
+                    still_wanted = wait_until_unwanted(vm, enabled_rx, wanted_rx) => {
+                        if !still_wanted {
+                            return;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-            },
-            still_wanted = wait_until_unwanted(vm, enabled_rx, wanted_rx) => {
-                if !still_wanted {
-                    return;
-                }
-                continue;
+                };
+                let _ = stream.set_nodelay(true);
+                drive_keepalive_stream(stream, vm, boot_timeout, enabled_rx, wanted_rx).await
+            }
+            WakeTarget::Unix(path) => {
+                let stream = tokio::select! {
+                    res = UnixStream::connect(path) => match res {
+                        Ok(stream) => stream,
+                        Err(err) => {
+                            tracing::warn!(
+                                ?err,
+                                vm = %vm.host_name,
+                                wake_addr = %vm.wake_addr,
+                                "Failed to connect to VM wake socket, retrying"
+                            );
+                            if !sleep_while_wanted(RECONNECT_DELAY, vm, enabled_rx, wanted_rx).await {
+                                return;
+                            }
+                            continue;
+                        }
+                    },
+                    still_wanted = wait_until_unwanted(vm, enabled_rx, wanted_rx) => {
+                        if !still_wanted {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                drive_keepalive_stream(stream, vm, boot_timeout, enabled_rx, wanted_rx).await
             }
         };
 
-        let _ = stream.set_nodelay(true);
-        let still_wanted = drive_keepalive_stream(stream, vm, enabled_rx, wanted_rx).await;
         if !still_wanted {
             return;
         }
@@ -101,13 +134,17 @@ async fn hold_while_wanted(
     }
 }
 
-async fn drive_keepalive_stream(
-    mut stream: TcpStream,
+async fn drive_keepalive_stream<S>(
+    mut stream: S,
     vm: &VmConfig,
+    boot_timeout: Duration,
     enabled_rx: &mut watch::Receiver<bool>,
     wanted_rx: &mut watch::Receiver<BTreeSet<String>>,
-) -> bool {
-    let initial_timeout = vm.boot_timeout.max(STEADY_READ_TIMEOUT);
+) -> bool
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let initial_timeout = boot_timeout.max(STEADY_READ_TIMEOUT);
     if !echo_once(&mut stream, initial_timeout, vm, enabled_rx, wanted_rx).await {
         return is_wanted(&vm.host_name, enabled_rx, wanted_rx);
     }
@@ -137,13 +174,16 @@ async fn drive_keepalive_stream(
     }
 }
 
-async fn echo_once(
-    stream: &mut TcpStream,
+async fn echo_once<S>(
+    stream: &mut S,
     timeout: Duration,
     vm: &VmConfig,
     enabled_rx: &mut watch::Receiver<bool>,
     wanted_rx: &mut watch::Receiver<BTreeSet<String>>,
-) -> bool {
+) -> bool
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let io_fut = async {
         stream.write_all(&PROBE_BYTE).await?;
         let mut buf = [0u8; 1];
@@ -189,7 +229,6 @@ async fn wait_until_unwanted(
     loop {
         let enabled = *enabled_rx.borrow_and_update();
         if !enabled {
-            // Drop immediately when disabled
             return false;
         }
         if wanted_rx.borrow_and_update().contains(&vm.host_name) {

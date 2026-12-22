@@ -54,19 +54,21 @@ in
     };
   };
 
-  services.hydra-sentinel-client.settings.vms = [
-    {
-      inherit (vmBuilder) hostName;
-      wakeAddr = "127.0.0.1:${toString vmBuilder.wakePort}";
-      forwardListenAddr = "0.0.0.0:${toString vmBuilder.proxyPort}";
-      forwardTargetAddr = "sagittarius:${toString self.globals.services.hydra.grpcPort}";
-      allowedIps = [
-        "127.0.0.0/8"
-        "::1/128"
-        "192.168.64.0/18"
-      ];
-    }
-  ];
+  services.hydra-sentinel.settings = {
+    listenAddr = "0.0.0.0:${toString vmBuilder.proxyPort}";
+    vms = [
+      {
+        inherit (vmBuilder)
+          hostName
+          systems
+          maxJobs
+          supportedFeatures
+          ;
+        cpuCount = vmBuilder.cores;
+        wakeAddr = "127.0.0.1:${toString vmBuilder.wakePort}";
+      }
+    ];
+  };
 
   users = {
     users.builder = {
@@ -75,8 +77,6 @@ in
     };
     knownUsers = [ "builder" ];
   };
-
-  networking.wakeOnLan.enable = true;
 
   environment.etc."ssh/sshd_config.d/100-allow-tcp-forwarding".text = ''
     AllowTcpForwarding yes

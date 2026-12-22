@@ -12,7 +12,6 @@
   libxkbcommon ? null,
   makeWrapper,
   mkRustShell,
-  openssl,
   pkg-config,
   protobuf,
   rustPlatform,
@@ -35,25 +34,29 @@ let
   };
 
   commonArgs = {
+    pname = "hydra-sentinel";
     version = "0.1.0";
     src = lib.fileset.toSource {
       root = ./.;
       fileset = lib.fileset.unions [
         ./Cargo.lock
         ./Cargo.toml
-        ./client
-        ./lib
-        ./server
-        ./vendor
+        ./assets
+        ./build.rs
+        ./src
+        ./tests
       ];
     };
 
-    env = lib.optionalAttrs stdenv.hostPlatform.isDarwin {
-      LIBCLANG_PATH = "${libclang.lib}/lib";
-    };
+    env =
+      hydraProtoEnv
+      // lib.optionalAttrs stdenv.hostPlatform.isDarwin {
+        LIBCLANG_PATH = "${libclang.lib}/lib";
+      };
 
     nativeBuildInputs = [
       pkg-config
+      protobuf
     ]
     ++ lib.optionals stdenv.hostPlatform.isDarwin [
       xcbuild
@@ -67,7 +70,6 @@ let
       libs
       ++ [
         aws-lc
-        openssl.dev
       ]
       ++ lib.optionals stdenv.hostPlatform.isLinux [
         gtk3.dev
@@ -77,57 +79,37 @@ let
     cargoLock.lockFile = ./Cargo.lock;
   };
 
-  client = rustPlatform.buildRustPackage (
+  default = rustPlatform.buildRustPackage (
     commonArgs
-    // rec {
-      pname = "hydra-sentinel-client";
-      cargoBuildFlags = [ "--package ${pname}" ];
-      cargoTestFlags = cargoBuildFlags;
+    // {
       postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
-        wrapProgram $out/bin/hydra-sentinel-client \
+        wrapProgram $out/bin/hydra-sentinel \
           --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath libs}
       '';
+      passthru.updateScript = cargo-update-script default { breaking = false; };
     }
   );
 
-  client-headless = rustPlatform.buildRustPackage (
+  headless = rustPlatform.buildRustPackage (
     commonArgs
-    // rec {
-      pname = "hydra-sentinel-client";
-      cargoBuildFlags = [
-        "--package ${pname}"
-        "--no-default-features"
-      ];
-      cargoTestFlags = cargoBuildFlags;
-    }
-  );
-
-  server = rustPlatform.buildRustPackage (
-    commonArgs
-    // rec {
-      pname = "hydra-sentinel-server";
-      cargoBuildFlags = [ "--package ${pname}" ];
-      cargoTestFlags = cargoBuildFlags;
-      nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ protobuf ];
-      env = commonArgs.env // hydraProtoEnv;
-      passthru.updateScript = cargo-update-script server { breaking = false; };
+    // {
+      cargoBuildFlags = [ "--no-default-features" ];
+      cargoTestFlags = [ "--no-default-features" ];
     }
   );
 in
 lib.recurseIntoAttrs {
   inherit
-    client
-    client-headless
-    server
+    default
+    headless
     ;
 
   passthru = {
     devShell = mkRustShell {
-      pkg = server;
+      pkg = default;
       inherit rustPlatform;
       env =
         commonArgs.env
-        // hydraProtoEnv
         // lib.optionalAttrs stdenv.hostPlatform.isLinux {
           LD_LIBRARY_PATH = lib.makeLibraryPath libs;
         };

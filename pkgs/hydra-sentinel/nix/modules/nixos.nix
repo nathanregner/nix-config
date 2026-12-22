@@ -6,14 +6,13 @@
 }:
 let
   json = pkgs.formats.json { };
-  cfg = config.services.hydra-sentinel-client;
+  cfg = config.services.hydra-sentinel;
 
   confFile = json.generate "config.json" (lib.filterAttrsRecursive (_: v: v != null) cfg.settings);
 in
 {
-  options.services.hydra-sentinel-client = import ./options.nix {
+  options.services.hydra-sentinel = import ./options.nix {
     inherit
-      config
       pkgs
       lib
       cfg
@@ -22,20 +21,20 @@ in
 
   config = lib.mkIf cfg.enable {
     users = lib.mkIf cfg.headless {
-      users.hydra-sentinel-client = {
-        description = "Hydra Sentinel client";
-        group = "hydra-sentinel-client";
+      users.hydra-sentinel = {
+        description = "Hydra Sentinel";
+        group = "hydra-sentinel";
         isSystemUser = true;
       };
-      groups.hydra-sentinel-client = { };
+      groups.hydra-sentinel = { };
     };
 
-    systemd.services.hydra-sentinel-client-headless = lib.mkIf cfg.headless {
+    systemd.services.hydra-sentinel-headless = lib.mkIf cfg.headless {
       wantedBy = [ "multi-user.target" ];
       bindsTo = [ "network-online.target" ];
       after = [ "network-online.target" ];
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/hydra-sentinel-client ${confFile}";
+        ExecStart = "${cfg.package}/bin/hydra-sentinel ${confFile}";
         Restart = "always";
         RestartSec = 1;
         RestartSteps = 10;
@@ -43,11 +42,11 @@ in
       };
     };
 
-    systemd.user.services.hydra-sentinel-client = lib.mkIf (!cfg.headless) {
+    systemd.user.services.hydra-sentinel = lib.mkIf (!cfg.headless) {
       wantedBy = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/hydra-sentinel-client ${confFile}";
+        ExecStart = "${cfg.package}/bin/hydra-sentinel ${confFile}";
         Restart = "always";
         RestartSec = 1;
         RestartSteps = 10;

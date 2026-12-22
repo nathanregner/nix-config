@@ -1,26 +1,19 @@
 # Hydra Sentinel
 
-This flake provides `NixOS` and `nix-darwin` modules to automatically wake
-[Hydra](https://github.com/NixOS/hydra) builders when builds are queued for a
-matching system type, and keep them awake until the queue drains.
+`hydra-sentinel` is a lightweight transparent gRPC proxy, builder supervisor,
+keep-awake manager, and system tray toggle for [Hydra](https://github.com/NixOS/hydra)'s
+gRPC `RunnerService` builders (`hydra-queue-runner` / `hydra-builder`).
 
-Builders register themselves with Hydra by running `hydra-builder`, which
-connects to the queue runner over gRPC; Sentinel only manages their power state.
+## Features
 
-Hydra aborts builds for a system once no connected builder has supported it for
-`services.hydra.queueRunner.settings.maxUnsupportedTimeInS`. Set this longer than
-your builders take to wake.
-
-## Usage
-
-Refer to [./nix/tests](./nix/tests/) for a full example.
-
-## Security
-
-No security is provided; nodes should communicate over the local network or a
-VPN like Tailscale.
-
-## TODO
-
-- Tests for non-headless systems, darwin
-- Better docs
+- **Local builder supervision & keep-awake:** Spawns the local `hydra-builder`
+  while enabled, proxies all gRPC RPCs transparently to `hydra-queue-runner`,
+  and holds OS keep-awake whenever a build is active.
+- **On-demand lazy VM wake (`linux-builder-vz` / `vzvm`):** Registers standby
+  gRPC slots for hosted lazy VMs, buffers incoming `BuildMessage`s while
+  reporting `StepStatus::Connecting`, wakes and holds the VM over a forwarded
+  vsock echo-keepalive socket until all builds drain, replays buffered builds
+  once the guest `hydra-builder` connects over `vmnet` NAT, and proxies all RPCs.
+- **Tray toggle:** Clicking **Disable** immediately closes all upstream gRPC
+  tunnels (unregistering the host and VMs from Hydra), stops the local
+  `hydra-builder`, drops VM keepalive sockets, and releases OS keep-awake.
