@@ -2,15 +2,33 @@
   self,
   inputs,
   outputs,
-  config,
   lib,
   pkgs,
   ...
 }:
+let
+  vmBuilder = {
+    hostName = "enceladus-linux-vm";
+    systems = [ "aarch64-linux" ];
+    maxJobs = 8;
+    cores = 8;
+    memorySizeMiB = 8192;
+    supportedFeatures = [
+      "benchmark"
+      "big-parallel"
+      "gccarch-armv8-a"
+      "kvm"
+      "nixos-test"
+    ];
+    wakePort = 31023;
+    proxyPort = 50052;
+  };
+in
 {
   nix.linux-builder = {
     enable = true;
-    maxJobs = 8;
+    package = pkgs.unstable.darwin.linux-builder-vz;
+    inherit (vmBuilder) maxJobs;
     supportedFeatures = [
       "benchmark"
       "big-parallel"
@@ -30,13 +48,25 @@
           self
           inputs
           outputs
+          vmBuilder
           ;
-        secrets = {
-          tailscale-auth-key = config.sops.secrets.tailscale-auth-key.path;
-        };
       };
     };
   };
+
+  services.hydra-sentinel-client.settings.vms = [
+    {
+      inherit (vmBuilder) hostName;
+      wakeAddr = "127.0.0.1:${toString vmBuilder.wakePort}";
+      forwardListenAddr = "0.0.0.0:${toString vmBuilder.proxyPort}";
+      forwardTargetAddr = "sagittarius:${toString self.globals.services.hydra.grpcPort}";
+      allowedIps = [
+        "127.0.0.0/8"
+        "::1/128"
+        "192.168.64.0/18"
+      ];
+    }
+  ];
 
   users = {
     users.builder = {
@@ -61,34 +91,5 @@
   launchd.daemons.linux-builder.serviceConfig = {
     StandardOutPath = "/var/log/linux-builder.log";
     StandardErrorPath = "/var/log/linux-builder.log";
-  };
-
-  launchd.daemons.linux-builder-time-sync =
-    let
-      wakeScript = pkgs.writeShellScript "linux-builder-wake" ''
-        ${pkgs.openssh}/bin/ssh -o ConnectTimeout=5 -o BatchMode=yes \
-          -i /etc/ssh/ssh_host_ed25519_key -o IdentitiesOnly=yes \
-          timesync@linux-builder "sudo date -s '@$(date +%s)'" 2>/dev/null || true
-      '';
-    in
-    {
-      serviceConfig = {
-        ProgramArguments = [
-          "${pkgs.sleepwatcher}/bin/sleepwatcher"
-          "-V"
-          "-w"
-          "${wakeScript}"
-        ];
-        RunAtLoad = true;
-        KeepAlive = true;
-        StandardOutPath = "/var/log/linux-builder-time-sync.log";
-        StandardErrorPath = "/var/log/linux-builder-time-sync.log";
-      };
-    };
-
-  sops.secrets.tailscale-auth-key = {
-    sopsFile = ../../modules/nixos/server/services/secrets.yaml;
-    key = "tailscale/builder_key";
-    name = "linux-builder/tailscale-auth-key";
   };
 }

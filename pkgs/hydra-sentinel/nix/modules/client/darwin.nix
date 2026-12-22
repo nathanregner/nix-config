@@ -1,4 +1,3 @@
-self:
 {
   config,
   lib,
@@ -13,7 +12,6 @@ in
   options.services.hydra-sentinel-client =
     import ./options.nix {
       inherit
-        self
         config
         pkgs
         lib
@@ -32,7 +30,9 @@ in
   config = lib.mkIf cfg.enable (
     let
       user = config.users.users._hydra-sentinel-client;
-      configFile = json.generate "config.json" (lib.filterAttrs (_: v: v != null) cfg.settings);
+      configFile = json.generate "config.json" (
+        lib.filterAttrsRecursive (_: v: v != null) cfg.settings
+      );
     in
     {
       users = lib.mkIf cfg.headless {
@@ -76,6 +76,5 @@ in
         };
       };
     }
-
   );
 }

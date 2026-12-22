@@ -1,4 +1,3 @@
-self:
 {
   config,
   lib,
@@ -9,12 +8,11 @@ let
   json = pkgs.formats.json { };
   cfg = config.services.hydra-sentinel-client;
 
-  confFile = json.generate "config.json" (lib.filterAttrs (_: v: v != null) cfg.settings);
+  confFile = json.generate "config.json" (lib.filterAttrsRecursive (_: v: v != null) cfg.settings);
 in
 {
   options.services.hydra-sentinel-client = import ./options.nix {
     inherit
-      self
       config
       pkgs
       lib

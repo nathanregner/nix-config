@@ -1,10 +1,9 @@
 locals {
   # hostname => tags. Devices that aren't currently registered in the tailnet are skipped.
   device_tags = {
-    iapetus            = ["tag:admin", "tag:builder"]
-    sagittarius        = ["tag:hydra", "tag:server"]
-    enceladus          = ["tag:admin", "tag:builder"]
-    enceladus-linux-vm = ["tag:builder"]
+    iapetus     = ["tag:admin", "tag:builder"]
+    sagittarius = ["tag:hydra", "tag:server"]
+    enceladus   = ["tag:admin", "tag:builder"]
   }
 
   devices_by_hostname = {
@@ -36,9 +35,4 @@ moved {
 moved {
   from = tailscale_device_tags.enceladus
   to   = tailscale_device_tags.device["enceladus"]
-}
-
-moved {
-  from = tailscale_device_tags.enceladus_linux_vm
-  to   = tailscale_device_tags.device["enceladus-linux-vm"]
 }

@@ -74,13 +74,7 @@ resource "tailscale_acl" "acl" {
     # https://tailscale.com/kb/1337/acl-syntax#sshtests
     # tests referencing hosts that aren't registered are dropped
     sshTests = [
-      for test in [
-        {
-          src    = "enceladus"
-          dst    = ["enceladus-linux-vm"]
-          accept = ["nregner"]
-        },
-      ] : test
+      for test in [] : test
       if alltrue([for host in concat([test.src], test.dst) : contains(keys(local.devices), host)])
     ]
   })

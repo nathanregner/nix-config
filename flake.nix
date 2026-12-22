@@ -54,14 +54,6 @@
     flake-parts.url = "github:hercules-ci/flake-parts";
     # don't follow nixpkgs: hydra pins the nixpkgs/nix it's tested against
     hydra.url = "github:NixOS/hydra";
-    hydra-sentinel = {
-      url = "github:nathanregner/hydra-sentinel";
-      inputs = {
-        flake-parts.follows = "flake-parts";
-        nixpkgs.follows = "nixpkgs-unstable";
-        treefmt-nix.follows = "treefmt-nix";
-      };
-    };
     mac-app-util = {
       url = "github:hraban/mac-app-util";
       inputs = {

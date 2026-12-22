@@ -286,32 +286,6 @@
         "type": "github"
       }
     },
-    "hydra-sentinel": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs-unstable"
-        ],
-        "treefmt-nix": [
-          "treefmt-nix"
-        ]
-      },
-      "locked": {
-        "lastModified": 1794959875,
-        "narHash": "sha256-8Dq82q5dU+cPasqDpuSsAidgRf2enz1+tOAOhCq3jSI=",
-        "owner": "nathanregner",
-        "repo": "hydra-sentinel",
-        "rev": "d6ed98ac49fb58bb93960e9e03babcca2ea296e2",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nathanregner",
-        "repo": "hydra-sentinel",
-        "type": "github"
-      }
-    },
     "import-tree": {
       "locked": {
         "lastModified": 1788467110,
@@ -611,7 +585,6 @@
         "home-manager": "home-manager",
         "home-manager-unstable": "home-manager-unstable",
         "hydra": "hydra",
-        "hydra-sentinel": "hydra-sentinel",
         "import-tree": "import-tree",
         "mac-app-util": "mac-app-util",
         "microvm": "microvm",

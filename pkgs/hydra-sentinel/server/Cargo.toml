@@ -7,22 +7,37 @@ edition = "2021"
 hydra-sentinel = { workspace = true }
 
 anyhow = { workspace = true }
+async-stream = { workspace = true }
 axum = { workspace = true, features = ["ws", "http2", "macros"] }
-futures-util = { workspace = true }
+backon = { workspace = true }
+futures-util = { workspace = true, features = ["std"] }
 hex = { workspace = true }
 hmac = { workspace = true }
+http = { workspace = true }
 humantime-serde = { workspace = true }
+hyper-util = { workspace = true, features = ["tokio"] }
 ipnet = { workspace = true, features = ["serde"] }
 listenfd = { workspace = true }
+parking_lot = { workspace = true }
+prost = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 secrecy = { workspace = true, features = ["serde"] }
-serde = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-tower = { workspace = true, features = ["tracing", "timeout"] }
+tokio = { workspace = true, features = ["full"] }
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["tls-webpki-roots"] }
+tonic-prost = { workspace = true }
+tower = { workspace = true, features = ["tracing", "timeout", "util"] }
 tower-http = { workspace = true, features = ["trace", "timeout"] }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tracing = { workspace = true }
 url = { workspace = true, features = ["serde"] }
+uuid = { workspace = true, features = ["v4"] }
 wake-on-lan = { workspace = true }
+
+[build-dependencies]
+hex = { workspace = true }
+sha2 = { workspace = true }
+tonic-prost-build = { workspace = true }

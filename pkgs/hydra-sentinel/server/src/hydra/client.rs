@@ -1,9 +1,6 @@
 use axum::http::HeaderMap;
 use reqwest::Url;
-use serde::Deserialize;
 use serde_json::Value;
-
-use crate::model::System;
 
 /// https://editor.swagger.io/?url=https://raw.githubusercontent.com/NixOS/hydra/master/hydra-api.yaml
 #[derive(Clone)]
@@ -39,19 +36,6 @@ impl HydraClient {
             .await?;
         Ok(response.json().await?)
     }
-
-    pub async fn get_queue(&self) -> anyhow::Result<Vec<Build>> {
-        let url = self.base_url.join("queue")?;
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .await?
-            .error_for_status_with_body()
-            .await?;
-        let body = response.json().await?;
-        Ok(body)
-    }
 }
 
 trait ResponseExt {
@@ -76,29 +60,4 @@ impl ResponseExt for reqwest::Response {
 
         Ok(self)
     }
-}
-
-#[derive(Deserialize, Debug)]
-pub struct Build {
-    pub system: System,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn deserialize_build() {
-        let build = serde_json::from_str::<Vec<Build>>(include_str!("../../test/hydra-queue.json"))
-            .unwrap();
-
-        dbg!(build);
-    }
-
-    // TODO: integration tests
-    // #[tokio::test]
-    // async fn push() {
-    //     let client = HydraClient::new(Url::parse("https://localhost:3000").unwrap());
-    //     client.push("project", "jobset").await.unwrap();
-    // }
 }

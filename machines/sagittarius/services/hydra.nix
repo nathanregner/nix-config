@@ -16,13 +16,14 @@
 }:
 let
   prometheusAddress = "[::1]:${toString config.services.hydra-queue-runner-dev.rest.port}";
-  grpcPort = config.services.hydra-queue-runner-dev.grpc.port;
+  grpcPort = self.globals.services.hydra.grpcPort;
+  queueRunnerGrpcPort = grpcPort - 1;
 in
 {
   # upstream flake modules: the rust queue runner/evaluator and gRPC builders. not
   # nixosModules.hydra, which also includes the builder module that base already imports.
   imports = [
-    inputs.hydra-sentinel.nixosModules.server
+    ../../../pkgs/hydra-sentinel/nix/modules/server.nix
     inputs.hydra.nixosModules.web-app
     inputs.hydra.nixosModules.evaluator
     inputs.hydra.nixosModules.queue-runner
@@ -32,24 +33,20 @@ in
   services.hydra-dev = {
     enable = true;
     package = pkgs.hydra-dev;
-    hydraURL = "https://hydra.nregner.net";
-    notificationSender = "hydra@nregner.net";
-    useSubstitutes = true;
     inherit (self.globals.services.hydra) port;
-    extraConfig = ''
-      ws_endpoint = wss://hydra.nregner.net/ws
-
-      using_frontend_proxy = 1
-      <proxy_auth>
-        user_header = X-Remote-User
-        roles_header = X-Remote-Roles
-        disable_password_login = 1
-      </proxy_auth>
-
-      <webhooks>
-        Include ${config.sops.templates.hydra-webhook-secrets.path}
-      </webhooks>
-    '';
+    settings = {
+      base_uri = "https://hydra.nregner.net";
+      notification_sender = "hydra@nregner.net";
+      use-substitutes = true;
+      using_frontend_proxy = true;
+      ws_endpoint = "wss://hydra.nregner.net/ws";
+      proxy_auth = {
+        user_header = "X-Remote-User";
+        roles_header = "X-Remote-Roles";
+        disable_password_login = 1;
+      };
+    };
+    includes = [ config.sops.templates."hydra-webhook-secrets.json".path ];
   };
 
   services.hydra-evaluator-dev = {
@@ -60,17 +57,17 @@ in
 
   services.hydra-queue-runner-dev = {
     enable = true;
-    # builders connect over tailscale; see networking.firewall below
+    # remote builders connect through hydra-sentinel-server on `grpcPort`
     grpc = {
-      address = "[::]";
-      port = self.globals.services.hydra.grpcPort;
+      address = "[::1]";
+      port = queueRunnerGrpcPort;
     };
     settings = {
       useSubstitutes = true;
       maxOutputSize = 4 * 1024 * 1024 * 1024;
-      # builders sleep until hydra-sentinel wakes them, and iapetus can't be woken remotely.
-      # there is no per-system exemption (always_supported_system_types was removed), so this
-      # also delays failing builds for systems no builder supports.
+      # iapetus can't be woken remotely; there is no per-system exemption
+      # (always_supported_system_types was removed), so this also delays failing builds
+      # for systems no builder supports.
       maxUnsupportedTimeInS = 7 * 24 * 60 * 60;
     };
   };
@@ -79,7 +76,7 @@ in
 
   services.hydra-queue-builder-dev = {
     enable = true;
-    queueRunnerAddr = "http://[::1]:${toString grpcPort}";
+    queueRunnerAddr = "http://[::1]:${toString queueRunnerGrpcPort}";
     settings.maxJobs = 10;
   };
   systemd.services.hydra-queue-builder-dev.after = [ "hydra-queue-runner-dev.service" ];
@@ -123,15 +120,13 @@ in
 
   sops.secrets.hydra-github-webhook-secret = {
     key = "hydra/github_webhook_secret";
-    owner = "hydra-sentinel-server";
+    owner = "hydra";
   };
 
-  sops.templates.hydra-webhook-secrets = {
-    content = ''
-      <github>
-        secret = ${config.sops.placeholder.hydra-github-webhook-secret}
-      </github>
-    '';
+  sops.templates."hydra-webhook-secrets.json" = {
+    content = builtins.toJSON {
+      webhooks.github.secret = config.sops.placeholder.hydra-github-webhook-secret;
+    };
     owner = "hydra";
     group = "hydra";
     mode = "0660";
@@ -142,22 +137,40 @@ in
     listenHost = "0.0.0.0";
     listenPort = 3002;
     settings = {
+      grpcListenAddr = "[::]:${toString grpcPort}";
+      queueRunnerAddr = "http://[::1]:${toString queueRunnerGrpcPort}";
       allowedIps = [
+        "127.0.0.0/8"
+        "::1/128"
         "192.168.0.0/16"
         "100.0.0.0/8"
       ];
-      githubWebhookSecretFile = config.sops.secrets.hydra-github-webhook-secret.path;
-      # the default reads services.hydra.port, which is the unused nixpkgs module
-      hydraBaseUrl = "http://127.0.0.1:${toString config.services.hydra-dev.port}";
       buildMachines = [
         {
           hostName = "enceladus";
           systems = [ "aarch64-darwin" ];
+          maxJobs = 12;
+          cpuCount = 12;
+          supportedFeatures = [
+            "apple-virt"
+            "benchmark"
+            "big-parallel"
+            "nixos-test"
+          ];
           macAddress = "60:3e:5f:4e:4e:bc";
           vms = [
             {
               hostName = "enceladus-linux-vm";
               systems = [ "aarch64-linux" ];
+              maxJobs = 8;
+              cpuCount = 8;
+              supportedFeatures = [
+                "benchmark"
+                "big-parallel"
+                "gccarch-armv8-a"
+                "kvm"
+                "nixos-test"
+              ];
             }
           ];
         }
@@ -167,11 +180,20 @@ in
             "x86_64-linux"
             "i686-linux"
           ];
+          maxJobs = 12;
+          speedFactor = 2;
+          supportedFeatures = [
+            "benchmark"
+            "big-parallel"
+            "kvm"
+            "nixos-test"
+          ];
           # macAddress = "00:d8:61:a3:ea:8c";
         }
       ];
     };
   };
+  systemd.services.hydra-sentinel-server.after = [ "hydra-queue-runner-dev.service" ];
 
   nix.extraOptions =
     let

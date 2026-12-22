@@ -13,6 +13,7 @@ rec {
     in
     {
       local = filterPackagesRecursive system outputs.legacyPackages.${system};
+      hydra-src = inputs.hydra;
       # built from hydra's own scope (and pinned nixpkgs) so overlays/shared/hydra-dev can override
       # hydra-perl, which the `hydra` wrapper package is built from
       hydra-dev =

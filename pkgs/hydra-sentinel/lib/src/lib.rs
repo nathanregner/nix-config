@@ -3,15 +3,19 @@ use figment::{
     providers::{Env, Format, Json, Toml},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::BTreeSet;
 use tokio::signal;
 use tracing_subscriber::{EnvFilter, prelude::*, util::SubscriberInitExt};
 
-#[derive(Serialize, Deserialize)]
-pub enum SentinelMessage {
-    KeepAwake(bool),
+/// Messages sent from hydra-sentinel-server to hydra-sentinel-client over WebSocket.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum ServerMessage {
+    /// Set of hostnames (this machine and/or its hosted VMs) that currently have
+    /// pending or active builds in Hydra. Empty means idle.
+    Wanted(BTreeSet<String>),
 }
 
-impl<'m> TryFrom<&'m str> for SentinelMessage {
+impl<'m> TryFrom<&'m str> for ServerMessage {
     type Error = serde_json::Error;
 
     fn try_from(msg: &'m str) -> Result<Self, Self::Error> {
@@ -19,8 +23,30 @@ impl<'m> TryFrom<&'m str> for SentinelMessage {
     }
 }
 
-impl From<SentinelMessage> for String {
-    fn from(val: SentinelMessage) -> Self {
+impl From<ServerMessage> for String {
+    fn from(val: ServerMessage) -> Self {
+        serde_json::to_string(&val).expect("to be serializable")
+    }
+}
+
+/// Messages sent from hydra-sentinel-client to hydra-sentinel-server over WebSocket.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum ClientMessage {
+    /// Whether this client is enabled to accept builds.
+    /// When false, the server unregisters this machine (and its VMs) from Hydra.
+    Enabled(bool),
+}
+
+impl<'m> TryFrom<&'m str> for ClientMessage {
+    type Error = serde_json::Error;
+
+    fn try_from(msg: &'m str) -> Result<Self, Self::Error> {
+        serde_json::from_str(msg)
+    }
+}
+
+impl From<ClientMessage> for String {
+    fn from(val: ClientMessage) -> Self {
         serde_json::to_string(&val).expect("to be serializable")
     }
 }

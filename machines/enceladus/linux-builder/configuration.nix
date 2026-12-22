@@ -1,62 +1,78 @@
 {
-  self,
   lib,
+  pkgs,
+  vmBuilder,
   ...
 }:
 {
   imports = [
     ../../../modules/nixos/base/nix.nix
-    ../../../modules/nixos/server/services/tailscaled-autoconnect.nix
+    ../../../modules/nixos/base/users.nix
     ./hardware-configuration.nix
-    ./store-image.nix
-    ./tailscale.nix
   ];
 
-  networking.hostName = "enceladus-linux-vm";
+  networking.hostName = vmBuilder.hostName;
 
-  services.hydra-queue-builder-dev = {
-    enable = true;
-    queueRunnerAddr = "http://sagittarius:${toString self.globals.services.hydra.grpcPort}";
-    settings = {
-      maxJobs = 8;
-      supportedFeatures = [
-        "benchmark"
-        "big-parallel"
-        "gccarch-armv8-a"
-        "kvm"
-        "nixos-test"
-      ];
+  # Dedicated vsock port used by hydra-sentinel-client on the host to wake the VM
+  # and keep vzvm's idleTimeout from firing while builds are active.
+  virtualisation.vz.forwardPorts = [
+    {
+      host.address = "127.0.0.1";
+      host.port = vmBuilder.wakePort;
+      guest.port = vmBuilder.wakePort;
+    }
+  ];
+
+  systemd.sockets.hydra-vm-keepalive = {
+    description = "Keepalive vsock listener for vzvm on-demand wake";
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = "vsock::${toString vmBuilder.wakePort}";
+      Accept = true;
+      TriggerLimitIntervalSec = 0;
     };
   };
 
-  users.users.timesync = {
-    isSystemUser = true;
-    group = "timesync";
-    shell = "/run/current-system/sw/bin/bash";
-    openssh.authorizedKeys.keys = [ self.globals.ssh.hostKeys.enceladus ];
+  systemd.services."hydra-vm-keepalive@" = {
+    description = "Echo-based keepalive connection for hydra-sentinel-client";
+    serviceConfig = {
+      StandardInput = "socket";
+      StandardOutput = "socket";
+      ExecStart = "${pkgs.coreutils}/bin/cat";
+    };
   };
 
-  users.groups.timesync = { };
-
-  users.users.nregner = {
-    isNormalUser = true;
-    extraGroups = [ "wheel" ];
-    openssh.authorizedKeys.keys = builtins.attrValues self.globals.ssh.userKeys.nregner;
+  # Forward local gRPC endpoint to the host's hydra-sentinel-client TCP forwarder over vzvm NAT.
+  systemd.services.hydra-proxy-forward = {
+    description = "Forward localhost:${toString vmBuilder.proxyPort} to vzvm host over NAT gateway";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    wantedBy = [ "multi-user.target" ];
+    before = [ "hydra-queue-builder-dev.service" ];
+    script = ''
+      gw=$(${pkgs.iproute2}/bin/ip -4 route show default | ${pkgs.gawk}/bin/awk '{print $3; exit}')
+      exec ${pkgs.socat}/bin/socat \
+        "TCP-LISTEN:${toString vmBuilder.proxyPort},bind=127.0.0.1,reuseaddr,fork" \
+        "TCP:$gw:${toString vmBuilder.proxyPort}"
+    '';
+    serviceConfig = {
+      Restart = "always";
+      RestartSec = "2s";
+    };
   };
 
-  security.sudo.wheelNeedsPassword = false;
+  services.hydra-queue-builder-dev = {
+    enable = true;
+    queueRunnerAddr = "http://127.0.0.1:${toString vmBuilder.proxyPort}";
+    settings = {
+      inherit (vmBuilder) maxJobs supportedFeatures;
+    };
+  };
 
-  security.sudo.extraRules = [
-    {
-      users = [ "timesync" ];
-      commands = [
-        {
-          command = "/run/current-system/sw/bin/date";
-          options = [ "NOPASSWD" ];
-        }
-      ];
-    }
-  ];
+  systemd.services.hydra-queue-builder-dev = {
+    after = [ "hydra-proxy-forward.service" ];
+    wants = [ "hydra-proxy-forward.service" ];
+  };
 
   # don't rebuild vm image on every commit
   system.nixos.tags = lib.mkForce [ ];
