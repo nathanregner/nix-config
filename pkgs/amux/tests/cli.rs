@@ -89,15 +89,24 @@ impl TestEnv {
 
     /// Run hook command inside the tmux session's shell.
     /// The shell stays alive, so its PID (the parent of the hook) remains valid.
-    pub fn run_hook(&self, stdin: &str) {
+    pub fn run_hook(&self, stdin: &str) -> String {
+        self.run_hook_args(&["--agent", "claude"], stdin)
+    }
+
+    pub fn run_hook_args(&self, args: &[&str], stdin: &str) -> String {
         let bin_path = cargo_bin!("amux");
+        let out_file = format!("{}/stdout.txt", self.cache_dir);
+        let extra = args.join(" ");
         let cmd = format!(
-            "echo '{}' | XDG_CACHE_HOME={} {} hook",
+            "printf '%s' '{}' | XDG_CACHE_HOME={} {} hook {} >{}",
             stdin.replace('\'', "'\\''"),
             self.cache_dir,
             bin_path.display(),
+            extra,
+            out_file,
         );
         self.run_and_wait(&cmd);
+        std::fs::read_to_string(&out_file).unwrap_or_default()
     }
 
     /// Run a command and wait for it to complete using a marker
@@ -199,8 +208,27 @@ fn test_status_line_waiting() {
 fn test_status_line_idle() {
     let env = TestEnv::new("idle");
 
-    env.run_hook(r#"{ "hook_event_name": "UserPromptSubmit" }"#);
-    env.run_hook(r#"{ "hook_event_name": "Stop" }"#);
+    assert_eq!(env.run_hook(r#"{ "hook_event_name": "UserPromptSubmit" }"#), "");
+    assert_eq!(env.run_hook(r#"{ "hook_event_name": "Stop" }"#), "");
 
     insta::assert_snapshot!(env.status_line(), @"#[fg=#cdd6f4,bold]󰒲 1#[default]");
+}
+
+#[test]
+fn test_portable_pre_and_post_tool_use_question() {
+    let env = TestEnv::new("portable-question");
+
+    let out = env.run_hook_args(
+        &["--agent", "agy"],
+        r#"{ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": "/repo", "tool_use_id": "t1", "tool_name": "ask_question", "tool_input": {} }"#,
+    );
+    assert_eq!(out, "");
+    insta::assert_snapshot!(env.status_line(), @"#[fg=#f38ba8,bold]󰀦 1#[default]");
+
+    let out = env.run_hook_args(
+        &["--agent", "agy"],
+        r#"{ "hook_event_name": "PostToolUse", "session_id": "s1", "cwd": "/repo", "tool_use_id": "t1", "tool_name": "ask_question", "tool_input": {}, "tool_result": {} }"#,
+    );
+    assert_eq!(out, "");
+    insta::assert_snapshot!(env.status_line(), @"#[fg=#585b70,bold] 1#[default]");
 }

@@ -1,0 +1,39 @@
+#!/usr/bin/env -S nu --stdin
+
+def model-name [] {
+  let name = $in
+  let parsed = $name | parse --regex 'claude-(?<name>\w+)-(?<major>\d)-(?<minor>\d)'
+  if ($parsed | is-empty) {
+    $name
+  } else {
+    let row = $parsed | first
+    $"($row.name | str title-case) ($row.major).($row.minor)"
+  }
+}
+
+def main [] {
+  let input = $in | from json
+
+  # Model
+  let model = $input | get -o model.display_name | default "unknown" | model-name
+
+  # Sandbox
+  let sandbox = if ($input | get -o sandbox.enabled | default false) { $"(ansi yellow_bold)[SANDBOX](ansi reset) " } else { "" }
+
+  # Context
+  let pct = $input | get -o context_window.used_percentage | default 0 | math round | into int
+  let bar_color = if $pct >= 90 { (ansi red) } else if $pct >= 70 { (ansi yellow) } else { (ansi reset) }
+  let filled = [($pct // 10) 10] | math min
+  let empty = 10 - $filled
+  let bar = ("" | fill -c "▓" -w $filled) + ("" | fill -c "░" -w $empty)
+
+  # Git
+  # let branch = do { git branch --show-current } | complete | if $in.exit_code == 0 { $" |  ($in.stdout | str trim)" } else { "" }
+  let branch = ""
+
+  # Cost
+  let cost = $input | get -o cost.total_usd | default 0
+  let cost_fmt = $"$($cost | into string -d 2)"
+
+  print -n $"($sandbox)[($model)]($branch) ($bar_color)($bar)(ansi reset) ($pct)% | ($cost_fmt)"
+}
