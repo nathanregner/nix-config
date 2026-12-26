@@ -256,7 +256,7 @@ in
     virtualisation.writableStore = true;
   };
 
-  testScript = ''
+  testScript = /* python */ ''
     from datetime import timedelta
 
     server.start()

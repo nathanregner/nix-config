@@ -89,12 +89,18 @@ impl tonic::service::Interceptor for DownstreamAuth {
         if !self.allowed_ips.is_empty() {
             let remote = req.remote_addr().map(|a| a.ip());
             if !remote.is_some_and(|ip| self.allowed_ips.iter().any(|cidr| cidr.contains(&ip))) {
-                tracing::warn!(?remote, "Rejected gRPC builder connection from disallowed IP");
+                tracing::warn!(
+                    ?remote,
+                    "Rejected gRPC builder connection from disallowed IP"
+                );
                 return Err(Status::permission_denied("client IP is not allowed"));
             }
         }
         if let Some(expected) = &self.expected_token {
-            let provided = req.metadata().get("authorization").and_then(|v| v.to_str().ok());
+            let provided = req
+                .metadata()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok());
             if provided != Some(expected.as_str()) {
                 return Err(Status::unauthenticated("invalid authorization token"));
             }
@@ -138,7 +144,9 @@ async fn connect_upstream_lazy(
         let host = uri
             .host()
             .ok_or_else(|| anyhow::anyhow!("upstream HTTPS endpoint missing host"))?;
-        let tls = ClientTlsConfig::new().domain_name(host).with_enabled_roots();
+        let tls = ClientTlsConfig::new()
+            .domain_name(host)
+            .with_enabled_roots();
         configure_endpoint(Channel::builder(uri).tls_config(tls)?).connect_lazy()
     } else {
         configure_endpoint(Channel::builder(addr.parse()?)).connect_lazy()
@@ -163,7 +171,10 @@ async fn connect_upstream_lazy(
 
 fn forward_client_stream<T: Send + 'static>(
     mut inbound: Streaming<T>,
-) -> (impl Stream<Item = T> + Send + 'static, Arc<Mutex<Option<Status>>>) {
+) -> (
+    impl Stream<Item = T> + Send + 'static,
+    Arc<Mutex<Option<Status>>>,
+) {
     let err = Arc::new(Mutex::new(None));
     let err_out = Arc::clone(&err);
     let stream = async_stream::stream! {
@@ -213,7 +224,12 @@ impl GrpcProxy {
             let boot_timeout = vm.effective_boot_timeout(config.boot_timeout);
             slots.insert(
                 vm.host_name.clone(),
-                MachineSlot::new(vm.clone(), boot_timeout, upstream.clone(), Arc::clone(&state)),
+                MachineSlot::new(
+                    vm.clone(),
+                    boot_timeout,
+                    upstream.clone(),
+                    Arc::clone(&state),
+                ),
             );
         }
 
@@ -383,7 +399,10 @@ impl RunnerService for GrpcProxy {
         &self,
         req: Request<StorePaths>,
     ) -> Result<Response<RequisitesResponse>, Status> {
-        self.upstream.clone().fetch_requisites(req.into_inner()).await
+        self.upstream
+            .clone()
+            .fetch_requisites(req.into_inner())
+            .await
     }
 
     async fn has_path(&self, req: Request<StorePath>) -> Result<Response<HasPathResponse>, Status> {
@@ -394,7 +413,12 @@ impl RunnerService for GrpcProxy {
         &self,
         req: Request<StorePaths>,
     ) -> Result<Response<Self::FetchPathsStream>, Status> {
-        let stream = self.upstream.clone().fetch_paths(req.into_inner()).await?.into_inner();
+        let stream = self
+            .upstream
+            .clone()
+            .fetch_paths(req.into_inner())
+            .await?
+            .into_inner();
         Ok(Response::new(Box::pin(stream) as Self::FetchPathsStream))
     }
 
@@ -403,7 +427,9 @@ impl RunnerService for GrpcProxy {
         req: Request<Streaming<BuilderRequest>>,
     ) -> Result<Response<Self::OpenTunnelStream>, Status> {
         if !*self.enabled_rx.borrow() {
-            return Err(Status::failed_precondition("hydra-sentinel is currently disabled"));
+            return Err(Status::failed_precondition(
+                "hydra-sentinel is currently disabled",
+            ));
         }
 
         let mut inbound = req.into_inner();
@@ -423,7 +449,10 @@ impl RunnerService for GrpcProxy {
         }
     }
 
-    async fn build_log(&self, req: Request<Streaming<LogChunk>>) -> Result<Response<Empty>, Status> {
+    async fn build_log(
+        &self,
+        req: Request<Streaming<LogChunk>>,
+    ) -> Result<Response<Empty>, Status> {
         let (stream, guest_err) = forward_client_stream(req.into_inner());
         let res = self.upstream.clone().build_log(stream).await;
         if let Some(err) = guest_err.lock().take() {
@@ -474,7 +503,10 @@ impl RunnerService for GrpcProxy {
     ) -> Result<Response<Empty>, Status> {
         let mut msg = req.into_inner();
         self.rewrite_machine_id(&mut msg.machine_id)?;
-        self.upstream.clone().notify_presigned_upload_complete(msg).await
+        self.upstream
+            .clone()
+            .notify_presigned_upload_complete(msg)
+            .await
     }
 
     async fn complete_build(
@@ -501,7 +533,9 @@ impl RunnerService for GrpcProxy {
                     tracing::info!(vm = %slot.host_name(), %build_id, "Forwarded VM build completion");
                     slot.on_build_completed(&build_id);
                 }
-                None => self.state.remove_passthrough_build(&guest_machine_id, &build_id),
+                None => self
+                    .state
+                    .remove_passthrough_build(&guest_machine_id, &build_id),
             }
         } else if let Some(slot) = slot {
             tracing::warn!(
