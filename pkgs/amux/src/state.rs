@@ -39,12 +39,29 @@ impl AgentStatus {
     }
 }
 
+#[derive(Serialize, Deserialize, Eq, PartialEq, Clone, Copy, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    Claude,
+    Agy,
+}
+
+impl AgentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Agy => "agy",
+        }
+    }
+}
+
 pub type Pid = u32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Agent {
     pub pid: Pid,
     pub status: AgentStatus,
+    pub kind: AgentKind,
     #[serde(default, with = "humantime_serde")]
     pub last_update: Option<std::time::SystemTime>,
 }
@@ -188,12 +205,14 @@ impl<'b> StatusFile<'b, WriteMode> {
         pane_id: PaneId,
         pid: Pid,
         status: AgentStatus,
+        kind: AgentKind,
     ) -> Option<AgentStatus> {
         let prev = self.data.agents.insert(
             pane_id,
             Agent {
                 pid,
                 status,
+                kind,
                 last_update: Some(std::time::SystemTime::now()),
             },
         );
