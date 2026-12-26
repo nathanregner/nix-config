@@ -95,9 +95,9 @@ let
         global active
         active += 1
         active_file.write_text(str(active))
-        seen_file.touch()
         try:
             while data := await reader.read(64):
+                seen_file.touch()
                 writer.write(data)
                 await writer.drain()
         finally:
@@ -257,6 +257,8 @@ in
   };
 
   testScript = ''
+    from datetime import timedelta
+
     server.start()
     host.start()
 
@@ -277,7 +279,7 @@ in
     server.wait_until_succeeds(
         "curl -g -sf http://[::1]:8080/status/machines "
         "| jq -e '.machines | has(\"host\") and has(\"guest\")'",
-        timeout=60,
+        timeout=timedelta(seconds=60),
     )
     host.succeed("test ! -e /run/wake-seen")
 
@@ -288,14 +290,14 @@ in
     server.wait_until_succeeds(
         "curl -sf 'http://localhost:3000/api/latestbuilds?nr=1&project=sentinel&jobset=local&job=local-job' "
         "| jq -e '.[0].buildstatus == 0'",
-        timeout=180,
+        timeout=timedelta(seconds=180),
     )
     host.succeed("test ! -e /run/wake-seen")
 
     # 3. Lazy VM build wakes the keepalive socket, buffers until "guest" boots,
     #    replays the build, completes with rewritten machine_id, and releases wake.
     server.succeed("${addJobset "vm" vmJobset}")
-    host.wait_until_succeeds("test -e /run/wake-active", timeout=120)
+    host.wait_until_succeeds("test -e /run/wake-active", timeout=timedelta(seconds=120))
 
     guest.start()
     guest.wait_for_unit("hydra-queue-builder-dev.service")
@@ -303,15 +305,15 @@ in
     server.wait_until_succeeds(
         "curl -sf 'http://localhost:3000/api/latestbuilds?nr=1&project=sentinel&jobset=vm&job=vm-job' "
         "| jq -e '.[0].buildstatus == 0'",
-        timeout=180,
+        timeout=timedelta(seconds=180),
     )
-    host.wait_until_succeeds("test ! -e /run/wake-active", timeout=60)
+    host.wait_until_succeeds("test ! -e /run/wake-active", timeout=timedelta(seconds=60))
 
     # 4. Stopping hydra-sentinel immediately unregisters both builders and stops the child.
     host.succeed("systemctl stop hydra-sentinel-headless.service")
     server.wait_until_succeeds(
         "curl -g -sf http://[::1]:8080/status/machines | jq -e '.machinesCount == 0'",
-        timeout=30,
+        timeout=timedelta(seconds=30),
     )
     host.succeed("! pgrep -x hydra-builder")
   '';

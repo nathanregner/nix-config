@@ -25,13 +25,12 @@ fn main() -> anyhow::Result<()> {
 
     let state = ProxyState::new(connection_state_tx, wanted_vms_tx);
 
-    let (proxy, listener) = rt.block_on(async {
+    let (proxy, listener, _supervisors) = rt.block_on(async {
         let proxy = GrpcProxy::new(&config, state, enabled_rx.clone()).await?;
         let listener = TcpListener::bind(config.listen_addr).await?;
-        anyhow::Ok((proxy, listener))
+        let supervisors = proxy.spawn_supervisors();
+        anyhow::Ok((proxy, listener, supervisors))
     })?;
-
-    let _supervisors = proxy.spawn_supervisors();
 
     rt.spawn(async move {
         if let Err(err) = proxy.run_tcp(listener).await {
