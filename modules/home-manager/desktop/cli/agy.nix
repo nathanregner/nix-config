@@ -6,7 +6,7 @@
 {
   programs.antigravity-cli = {
     enable = true;
-    package = pkgs.local.antigravity-cli;
+    package = pkgs.unstable.antigravity-cli;
     mutableSettings = true;
 
     mcpServers = {
