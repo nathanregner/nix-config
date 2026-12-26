@@ -16,7 +16,7 @@ let
 in
 {
   imports = [
-    ../../pkgs/hydra-sentinel/nix/modules/darwin.nix
+    inputs.self.modules.darwin.hydra-sentinel
     inputs.hydra.darwinModules.builder
   ];
 

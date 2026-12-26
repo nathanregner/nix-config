@@ -1,5 +1,5 @@
 use crate::proto::JoinMessage;
-use anyhow::{Context, bail};
+use anyhow::{bail, Context};
 use ipnet::IpNet;
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
@@ -154,15 +154,15 @@ impl VmConfig {
             bail!("VM '{}' must configure at least one system", self.host_name);
         }
 
-        let mut join: JoinMessage =
-            serde_json::from_value(serde_json::Value::Object(self.extra.clone())).with_context(
-                || {
-                    format!(
-                        "invalid JoinMessage field override for VM '{}'",
-                        self.host_name
-                    )
-                },
-            )?;
+        let mut join: JoinMessage = serde_json::from_value(serde_json::Value::Object(
+            self.extra.clone(),
+        ))
+        .with_context(|| {
+            format!(
+                "invalid JoinMessage field override for VM '{}'",
+                self.host_name
+            )
+        })?;
         join.machine_id = machine_id.to_string();
         join.hostname = self.host_name.clone();
         join.systems = self.systems.iter().cloned().collect();

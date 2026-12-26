@@ -1,6 +1,7 @@
 {
   hydra-src,
   hydra-sentinel-headless,
+  nixosModule,
 }:
 { pkgs, lib, ... }:
 let
@@ -165,7 +166,7 @@ in
   nodes.host =
     { config, ... }:
     {
-      imports = [ ../modules/nixos.nix ];
+      imports = [ nixosModule ];
 
       nix.settings = {
         substituters = [ ];

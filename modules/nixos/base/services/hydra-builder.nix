@@ -16,7 +16,7 @@ let
 in
 {
   imports = [
-    ../../../../pkgs/hydra-sentinel/nix/modules/nixos.nix
+    inputs.self.modules.nixos.hydra-sentinel
     inputs.hydra.nixosModules.builder
   ];
 

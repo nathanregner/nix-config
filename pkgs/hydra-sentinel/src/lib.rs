@@ -5,14 +5,14 @@ pub mod proto;
 pub mod wake;
 
 use figment::{
-    Figment,
     providers::{Env, Format, Json, Toml},
+    Figment,
 };
 use grpc::ConnectionState;
 use serde::de::DeserializeOwned;
 use tokio::signal;
 use tokio::sync::watch;
-use tracing_subscriber::{EnvFilter, prelude::*, util::SubscriberInitExt};
+use tracing_subscriber::{prelude::*, util::SubscriberInitExt, EnvFilter};
 
 pub fn init<C>(default_directive: &str) -> anyhow::Result<C>
 where

@@ -3,16 +3,16 @@ use hydra_sentinel::{
     config::{Config, VmConfig, WakeTarget},
     grpc::{ConnectionState, GrpcProxy, ProxyState},
     proto::{
-        AbortMessage, AddToStoreRequest, BuildMessage, BuildResultInfo, BuildResultState,
-        BuilderRequest, Empty, HasPathResponse, JoinMessage, JoinResponse, LogChunk,
-        MultipartPartsRequest, MultipartPartsResponse, PROTO_API_VERSION, PresignedUploadComplete,
-        PresignedUrlRequest, PresignedUrlResponse, RequisitesResponse, RunnerRequest, StepStatus,
-        StepUpdate, VersionCheckRequest, VersionCheckResponse, add_to_store_request,
-        builder_request,
+        add_to_store_request, builder_request,
         nix::store::v1::{StorePath, StorePaths},
         runner_request,
         runner_service_client::RunnerServiceClient,
         runner_service_server::{RunnerService, RunnerServiceServer},
+        AbortMessage, AddToStoreRequest, BuildMessage, BuildResultInfo, BuildResultState,
+        BuilderRequest, Empty, HasPathResponse, JoinMessage, JoinResponse, LogChunk,
+        MultipartPartsRequest, MultipartPartsResponse, PresignedUploadComplete,
+        PresignedUrlRequest, PresignedUrlResponse, RequisitesResponse, RunnerRequest, StepStatus,
+        StepUpdate, VersionCheckRequest, VersionCheckResponse, PROTO_API_VERSION,
     },
     wake,
 };
@@ -20,14 +20,14 @@ use parking_lot::Mutex;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Notify, mpsc, watch};
-use tokio_stream::StreamExt;
+use tokio::sync::{mpsc, watch, Notify};
 use tokio_stream::wrappers::{ReceiverStream, UnixListenerStream};
+use tokio_stream::StreamExt;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
@@ -628,12 +628,7 @@ async fn vm_boot_timeout_and_abort_while_waking_release_wake_socket() {
     let h_proxy = tokio::spawn(async move {
         let _ = proxy.run_unix(proxy_listener).await;
     });
-    let h_wake = tokio::spawn(wake::run(
-        vm,
-        config.boot_timeout,
-        enabled_rx,
-        wanted_rx,
-    ));
+    let h_wake = tokio::spawn(wake::run(vm, config.boot_timeout, enabled_rx, wanted_rx));
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while !qr_state.machines.lock().contains_key("enceladus-linux-vm") {

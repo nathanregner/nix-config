@@ -12,6 +12,7 @@
   libxkbcommon ? null,
   makeWrapper,
   mkRustShell,
+  outputs,
   pkg-config,
   protobuf,
   rustPlatform,
@@ -105,6 +106,7 @@ let
       import ./nix/tests/vm-proxy.nix {
         inherit hydra-src;
         hydra-sentinel-headless = headlessUnwrapped;
+        nixosModule = outputs.modules.nixos.hydra-sentinel;
       }
     );
   };
