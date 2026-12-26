@@ -1,9 +1,9 @@
 use super::{wait_disabled, Defer, OpenTunnelStream, ProxyState, UpstreamClient};
 use crate::config::VmConfig;
 use crate::proto::{
-    builder_request, runner_request, AbortMessage, BuildMessage, BuildResultInfo,
-    BuildResultState, BuilderRequest, ConfigUpdate, JoinResponse, PingMessage, RunnerRequest,
-    StepStatus, StepUpdate, VersionCheckRequest, PROTO_API_VERSION,
+    builder_request, runner_request, AbortMessage, BuildMessage, BuildResultInfo, BuildResultState,
+    BuilderRequest, ConfigUpdate, JoinResponse, PingMessage, RunnerRequest, StepStatus, StepUpdate,
+    VersionCheckRequest, PROTO_API_VERSION,
 };
 use anyhow::{bail, Context};
 use backon::{ExponentialBuilder, Retryable};
@@ -433,7 +433,11 @@ impl MachineSlot {
 
     fn on_guest_disconnected(&self, guest_machine_id: &str) {
         let Some((orphaned, upstream_id)) = self.with_inner(|inner| {
-            if !inner.guest.as_ref().is_some_and(|g| g.machine_id == guest_machine_id) {
+            if !inner
+                .guest
+                .as_ref()
+                .is_some_and(|g| g.machine_id == guest_machine_id)
+            {
                 return None;
             }
             inner.guest = None;
