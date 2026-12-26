@@ -15,6 +15,8 @@
   pkg-config,
   protobuf,
   rustPlatform,
+  symlinkJoin,
+  testers,
   wayland ? null,
   xcbuild ? null,
   xdotool ? null,
@@ -79,24 +81,51 @@ let
     cargoLock.lockFile = ./Cargo.lock;
   };
 
-  default = rustPlatform.buildRustPackage (
+  defaultUnwrapped = rustPlatform.buildRustPackage (
     commonArgs
     // {
       postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
         wrapProgram $out/bin/hydra-sentinel \
           --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath libs}
       '';
-      passthru.updateScript = cargo-update-script default { breaking = false; };
+      passthru.updateScript = cargo-update-script defaultUnwrapped { breaking = false; };
     }
   );
 
-  headless = rustPlatform.buildRustPackage (
+  headlessUnwrapped = rustPlatform.buildRustPackage (
     commonArgs
     // {
       cargoBuildFlags = [ "--no-default-features" ];
       cargoTestFlags = [ "--no-default-features" ];
     }
   );
+
+  tests = lib.optionalAttrs stdenv.hostPlatform.isLinux {
+    vm-proxy = testers.runNixOSTest (
+      import ./nix/tests/vm-proxy.nix {
+        inherit hydra-src;
+        hydra-sentinel-headless = headlessUnwrapped;
+      }
+    );
+  };
+
+  wrapWithTests =
+    pkg:
+    if tests == { } then
+      pkg
+    else
+      symlinkJoin {
+        inherit (pkg) name meta;
+        paths = [ pkg ];
+        # Referencing the tests makes them build dependencies of the package itself
+        checks = lib.attrValues tests;
+        passthru = (pkg.passthru or { }) // {
+          inherit tests;
+        };
+      };
+
+  default = wrapWithTests defaultUnwrapped;
+  headless = wrapWithTests headlessUnwrapped;
 in
 lib.recurseIntoAttrs {
   inherit
@@ -105,8 +134,9 @@ lib.recurseIntoAttrs {
     ;
 
   passthru = {
+    inherit tests;
     devShell = mkRustShell {
-      pkg = default;
+      pkg = defaultUnwrapped;
       inherit rustPlatform;
       env =
         commonArgs.env
