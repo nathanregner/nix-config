@@ -3,7 +3,6 @@
 {
   tailscale.hosts = [
     "enceladus"
-    "enceladus-linux-vm"
     "iapetus"
     "sagittarius"
     "voron"

@@ -2,16 +2,33 @@
   self,
   inputs,
   outputs,
-  config,
   lib,
   pkgs,
   ...
 }:
+let
+  vmBuilder = {
+    hostName = "enceladus-linux-vm";
+    systems = [ "aarch64-linux" ];
+    maxJobs = 8;
+    cores = 8;
+    memorySizeMiB = 8192;
+    supportedFeatures = [
+      "benchmark"
+      "big-parallel"
+      "gccarch-armv8-a"
+      "kvm"
+      "nixos-test"
+    ];
+    wakePort = 31023;
+    proxyPort = 50052;
+  };
+in
 {
   nix.linux-builder = {
     enable = true;
     package = pkgs.unstable.darwin.linux-builder-vz;
-    maxJobs = 8;
+    inherit (vmBuilder) maxJobs;
     supportedFeatures = [
       "benchmark"
       "big-parallel"
@@ -31,13 +48,25 @@
           self
           inputs
           outputs
+          vmBuilder
           ;
-        secrets = {
-          tailscale-auth-key = config.sops.secrets.tailscale-auth-key.path;
-        };
       };
     };
   };
+
+  services.hydra-sentinel-client.settings.vms = [
+    {
+      hostName = vmBuilder.hostName;
+      wakeAddr = "127.0.0.1:${toString vmBuilder.wakePort}";
+      forwardListenAddr = "0.0.0.0:${toString vmBuilder.proxyPort}";
+      forwardTargetAddr = "sagittarius:${toString self.globals.services.hydra.grpcPort}";
+      allowedIps = [
+        "127.0.0.0/8"
+        "::1/128"
+        "192.168.64.0/18"
+      ];
+    }
+  ];
 
   users = {
     users.builder = {
@@ -86,10 +115,4 @@
         StandardErrorPath = "/var/log/linux-builder-time-sync.log";
       };
     };
-
-  sops.secrets.tailscale-auth-key = {
-    sopsFile = ../../modules/nixos/server/services/secrets.yaml;
-    key = "tailscale/builder_key";
-    name = "linux-builder/tailscale-auth-key";
-  };
 }

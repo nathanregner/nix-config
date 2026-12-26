@@ -58,6 +58,7 @@
       url = "github:nathanregner/hydra-sentinel";
       inputs = {
         flake-parts.follows = "flake-parts";
+        hydra.follows = "hydra";
         nixpkgs.follows = "nixpkgs-unstable";
         treefmt-nix.follows = "treefmt-nix";
       };
