@@ -314,6 +314,7 @@ impl GrpcProxy {
 
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
         let mut enabled_in = self.enabled_rx.clone();
+        let hostname_in = hostname.clone();
         let upstream_req = async_stream::stream! {
             yield BuilderRequest { message: Some(builder_request::Message::Join(join)) };
             loop {
@@ -322,7 +323,11 @@ impl GrpcProxy {
                     () = wait_disabled(&mut enabled_in) => break,
                     msg = inbound.next() => match msg {
                         Some(Ok(msg)) => yield msg,
-                        _ => break,
+                        Some(Err(err)) => {
+                            tracing::debug!(hostname = %hostname_in, ?err, "Pass-through builder inbound stream error");
+                            break;
+                        }
+                        None => break,
                     }
                 }
             }
@@ -365,7 +370,9 @@ impl GrpcProxy {
                                 Some(runner_request::Message::Abort(a)) => {
                                     state.remove_passthrough_build(&machine_id, &a.build_id);
                                 }
-                                _ => {}
+                                Some(runner_request::Message::Ping(_))
+                                | Some(runner_request::Message::ConfigUpdate(_))
+                                | None => {}
                             }
                             yield Ok(req);
                         }
@@ -434,10 +441,12 @@ impl RunnerService for GrpcProxy {
 
         let mut inbound = req.into_inner();
         let join = match inbound.next().await {
-            Some(Ok(BuilderRequest {
-                message: Some(builder_request::Message::Join(j)),
-            })) => j,
-            Some(Ok(_)) => return Err(Status::invalid_argument("Expected initial Join message")),
+            Some(Ok(BuilderRequest { message })) => match message {
+                Some(builder_request::Message::Join(j)) => j,
+                Some(builder_request::Message::Ping(_)) | None => {
+                    return Err(Status::invalid_argument("Expected initial Join message"));
+                }
+            },
             Some(Err(err)) => return Err(err),
             None => return Err(Status::invalid_argument("Empty builder stream")),
         };
@@ -521,10 +530,23 @@ impl RunnerService for GrpcProxy {
         let res = self.upstream.clone().complete_build(msg).await;
         let finished = match &res {
             Ok(_) => true,
-            Err(s) => matches!(
-                s.code(),
-                Code::NotFound | Code::InvalidArgument | Code::FailedPrecondition
-            ),
+            Err(s) => match s.code() {
+                Code::NotFound | Code::InvalidArgument | Code::FailedPrecondition => true,
+                Code::Ok
+                | Code::Cancelled
+                | Code::Unknown
+                | Code::DeadlineExceeded
+                | Code::AlreadyExists
+                | Code::PermissionDenied
+                | Code::ResourceExhausted
+                | Code::Aborted
+                | Code::OutOfRange
+                | Code::Unimplemented
+                | Code::Internal
+                | Code::Unavailable
+                | Code::DataLoss
+                | Code::Unauthenticated => false,
+            },
         };
 
         if finished {

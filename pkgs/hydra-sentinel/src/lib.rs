@@ -80,11 +80,14 @@ pub async fn run_keepawake(
 ) {
     let mut awake_handle = None;
     loop {
-        let keep_awake = *enabled_rx.borrow_and_update()
-            && matches!(
-                *connection_state_rx.borrow_and_update(),
-                ConnectionState::Connected { keep_awake: true }
-            );
+        let keep_awake = match (
+            *enabled_rx.borrow_and_update(),
+            *connection_state_rx.borrow_and_update(),
+        ) {
+            (true, ConnectionState::Connected { keep_awake }) => keep_awake,
+            (false, ConnectionState::Connected { keep_awake: _ })
+            | (true | false, ConnectionState::Disconnected) => false,
+        };
 
         if keep_awake != awake_handle.is_some() {
             if keep_awake {

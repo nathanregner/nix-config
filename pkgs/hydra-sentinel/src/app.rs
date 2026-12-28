@@ -109,7 +109,8 @@ pub fn run(
                     match (state.connection_state, state.enabled) {
                         (ConnectionState::Connected { keep_awake: true }, true) => color,
                         (ConnectionState::Connected { keep_awake: false }, true) => white,
-                        _ => gray,
+                        (ConnectionState::Connected { keep_awake: _ }, false)
+                        | (ConnectionState::Disconnected, true | false) => gray,
                     }
                     .clone(),
                 )) {

@@ -296,15 +296,17 @@ impl MachineSlot {
                         None => break,
                     },
                     msg = inbound.next() => match msg {
-                        Some(Ok(BuilderRequest { message: Some(builder_request::Message::Ping(p)) })) => {
-                            let mut inner = self.inner.lock();
-                            if let Some(guest) = inner.guest.as_mut() {
-                                if guest.machine_id == guest_machine_id {
-                                    guest.latest_ping = Some(p);
+                        Some(Ok(BuilderRequest { message })) => match message {
+                            Some(builder_request::Message::Ping(p)) => {
+                                let mut inner = self.inner.lock();
+                                if let Some(guest) = inner.guest.as_mut() {
+                                    if guest.machine_id == guest_machine_id {
+                                        guest.latest_ping = Some(p);
+                                    }
                                 }
                             }
-                        }
-                        Some(Ok(_)) => {}
+                            Some(builder_request::Message::Join(_)) | None => {}
+                        },
                         Some(Err(err)) => {
                             tracing::debug!(vm = %self.vm.host_name, ?err, "VM builder tunnel stream error");
                             break;
@@ -468,19 +470,30 @@ impl MachineSlot {
     }
 
     fn build_upstream_ping(&self, upstream_machine_id: Uuid) -> PingMessage {
-        let mut ping = self
+        if let Some(mut ping) = self
             .inner
             .lock()
             .guest
             .as_ref()
             .and_then(|g| g.latest_ping.clone())
-            .unwrap_or_else(|| PingMessage {
-                build_dir_free_percent: 100.0,
-                store_free_percent: 100.0,
-                ..Default::default()
-            });
-        ping.machine_id = upstream_machine_id.to_string();
-        ping
+        {
+            ping.machine_id = upstream_machine_id.to_string();
+            return ping;
+        }
+
+        PingMessage {
+            machine_id: upstream_machine_id.to_string(),
+            load1: 0.0,
+            load5: 0.0,
+            load15: 0.0,
+            mem_usage: 0,
+            pressure: None,
+            build_dir_free_percent: 100.0,
+            store_free_percent: 100.0,
+            current_substituting_path_count: 0,
+            current_uploading_path_count: 0,
+            current_downloading_path_count: 0,
+        }
     }
 
     async fn on_boot_timeout(&self) {
@@ -523,9 +536,12 @@ async fn report_transient_failures(
         let info = BuildResultInfo {
             build_id: build_id.clone(),
             machine_id: machine_id.to_string(),
+            import_time_ms: 0,
+            build_time_ms: 0,
+            upload_time_ms: 0,
             result_state: BuildResultState::TransientFailure as i32,
+            output_infos: HashMap::new(),
             error_msg: Some(error_msg.to_string()),
-            ..Default::default()
         };
         if let Err(err) = client.complete_build(info).await {
             tracing::error!(%build_id, ?err, "Failed to report transient failure to upstream");
