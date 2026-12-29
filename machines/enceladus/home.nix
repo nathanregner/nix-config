@@ -13,6 +13,8 @@
     inputs.mac-app-util.homeManagerModules.default
   ];
 
+  local.codesign.packages = [ config.programs.alacritty.package ];
+
   sops.defaultSopsFile = ./secrets.yaml;
 
   local.services.backup = {
