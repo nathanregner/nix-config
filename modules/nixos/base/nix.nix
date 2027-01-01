@@ -7,7 +7,7 @@
   ...
 }:
 let
-  flakeInputs = lib.filterAttrs (name: value: name != "self" && lib.isType "flake" value) inputs;
+  pinnedInputs = lib.unique config.local.nix.pinnedInputs;
 
   flakeLock = builtins.fromJSON (builtins.readFile ../../../flake.lock);
   resolveLockNode =
@@ -16,30 +16,31 @@ let
       step =
         nodeName: inputName:
         let
-          next = flakeLock.nodes.${nodeName}.inputs.${inputName};
+          next = builtins.getAttr inputName (builtins.getAttr nodeName flakeLock.nodes).inputs;
         in
         if builtins.isList next then builtins.foldl' step flakeLock.root next else next;
       finalName =
         if builtins.isList nodeRef then builtins.foldl' step flakeLock.root nodeRef else nodeRef;
     in
-    flakeLock.nodes.${finalName};
+    builtins.getAttr finalName flakeLock.nodes;
 
-  lockedFlakeEntries = lib.pipe flakeLock.nodes.${flakeLock.root}.inputs [
-    (lib.mapAttrs (_: resolveLockNode))
-    (lib.filterAttrs (_: node: (node.flake or true) && node ? locked))
-    (lib.mapAttrsToList (
-      id: node: {
-        exact = true;
-        from = {
-          inherit id;
-          type = "indirect";
-        };
-        to = node.locked;
-      }
-    ))
-  ];
+  lockedFlakeEntries = map (
+    id:
+    let
+      rootInputs = (builtins.getAttr flakeLock.root flakeLock.nodes).inputs;
+      node = resolveLockNode (builtins.getAttr id rootInputs);
+    in
+    {
+      exact = true;
+      from = {
+        inherit id;
+        type = "indirect";
+      };
+      to = node.locked;
+    }
+  ) pinnedInputs;
 
-  # Merge locked root inputs ahead of the upstream global flake-registry so other
+  # Merge locked pinned inputs ahead of the upstream global flake-registry so other
   # projects locking indirect inputs get portable remote entries (type = "github",
   # rev, narHash) while reusing the store paths pinned below via nix.registry.
   flakeRegistry =
@@ -55,44 +56,61 @@ let
       '';
 in
 {
-  # relativeWorktree support https://github.com/NixOS/nix/issues/14987
-  assertions = [
-    {
-      assertion = lib.versionAtLeast config.nix.package.version "2.33.0";
-      message = "${config.nix.package.version} < 2.33.0";
-    }
-  ];
+  options.local.nix.pinnedInputs = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [
+      "nixpkgs"
+      "nixpkgs-unstable"
+    ];
+    description = ''
+      Flake input names to pin in both `/etc/nix/registry.json` (as GC-rooted
+      store paths) and the merged global `flake-registry.json` (as portable
+      locked remote refs). Throws at evaluation time if an input name is missing.
+    '';
+  };
 
-  nixpkgs = import ../../../nixpkgs.nix { inherit inputs outputs; };
+  config = {
+    # relativeWorktree support https://github.com/NixOS/nix/issues/14987
+    assertions = [
+      {
+        assertion = lib.versionAtLeast config.nix.package.version "2.33.0";
+        message = "${config.nix.package.version} < 2.33.0";
+      }
+    ];
 
-  nix = {
-    package = pkgs.unstable.nixVersions.latest;
-    distributedBuilds = true;
-    optimise.automatic = true;
+    nixpkgs = import ../../../nixpkgs.nix { inherit inputs outputs; };
 
-    # Pin all flake inputs into /etc/nix/registry.json (type = "path" + narHash),
-    # keeping their store paths alive as GC roots of the system closure.
-    registry = lib.mapAttrs (_: flake: { inherit flake; }) flakeInputs;
+    nix = {
+      package = pkgs.unstable.nixVersions.latest;
+      distributedBuilds = true;
+      optimise.automatic = true;
 
-    settings = {
-      auto-optimise-store = lib.mkDefault false;
-      builders-use-substitutes = true;
-      experimental-features = [
-        "nix-command"
-        "flakes"
-        "pipe-operators"
-      ];
-      # https://github.com/NixOS/nix/issues/9087
-      flake-registry = flakeRegistry;
-      trusted-users = [
-        "@wheel"
-        "nregner"
-      ];
+      # Pin selected flake inputs into /etc/nix/registry.json (type = "path" + narHash),
+      # keeping their store paths alive as GC roots of the system closure.
+      registry = lib.genAttrs pinnedInputs (name: {
+        flake = builtins.getAttr name inputs;
+      });
 
-      substituters = [ "https://cache.nregner.net?trusted=1" ];
-      connect-timeout = 5;
+      settings = {
+        auto-optimise-store = lib.mkDefault false;
+        builders-use-substitutes = true;
+        experimental-features = [
+          "nix-command"
+          "flakes"
+          "pipe-operators"
+        ];
+        # https://github.com/NixOS/nix/issues/9087
+        flake-registry = flakeRegistry;
+        trusted-users = [
+          "@wheel"
+          "nregner"
+        ];
 
-      trusted-public-keys = [ "default:h0V4pJnSGtvqgGKLO3KF0VJ0iOaiVBfa4OjmnnR2ob8=" ];
+        substituters = [ "https://cache.nregner.net?trusted=1" ];
+        connect-timeout = 5;
+
+        trusted-public-keys = [ "default:h0V4pJnSGtvqgGKLO3KF0VJ0iOaiVBfa4OjmnnR2ob8=" ];
+      };
     };
   };
 }
